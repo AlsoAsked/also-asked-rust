@@ -15,6 +15,8 @@ All notable changes to this project are documented in this file. The format is b
   with associated constants such as `Language::ZH_CN`.
 - The conformance repo as a submodule at `conformance/`, the names check against its names table, and the README
   draft with the quick start, errors and axum webhook examples.
+- CI on push: lint, tests, every feature combination, the MSRV build, the names check, the examples, the publish
+  dry run, the package hash on two runners and the advisory clippy nursery run.
 
 ### Fixed
 
