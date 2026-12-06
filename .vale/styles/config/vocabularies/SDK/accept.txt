@@ -1,0 +1,8 @@
+axum
+actix
+reqwest
+rustls
+Tokio
+tokio
+MSRV
+serverless

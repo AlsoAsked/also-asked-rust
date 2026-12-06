@@ -1,0 +1,84 @@
+[package]
+name = "alsoasked"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Client for the AlsoAsked API: perform searches of Google's People Also Ask questions and verify webhook events"
+documentation = "https://docs.rs/alsoasked"
+readme = "README.md"
+homepage = "https://developers.alsoasked.com"
+repository = "https://github.com/AlsoAsked/also-asked-rust"
+license = "MIT"
+keywords = ["alsoasked", "api-client", "people-also-ask", "seo", "serp"]
+categories = ["api-bindings", "web-programming::http-client"]
+include = ["/src/**/*.rs", "/examples/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = ["rustls", "webhooks"]
+# The futures_core::Stream impl of SearchPager.
+futures-03 = ["dep:futures-core"]
+# The built-in transport: reqwest with rustls (aws-lc-rs), HTTP/2, the system proxy and gzip.
+rustls = ["dep:reqwest"]
+# verify_webhook and alsoasked::testing.
+webhooks = []
+
+[dependencies]
+bytes = "1.12.2"
+futures-core = { version = "0.3.34", default-features = false, optional = true }
+http = "1.5.0"
+jiff = { version = "1.0.3", default-features = false, features = ["serde", "std"] }
+tokio = { version = "1.54.1", default-features = false, features = ["time"] }
+
+# The built-in transport (the `rustls` feature). A table, because tombi writes a long inline table over several lines
+# (TOML 1.1), which Cargo 1.88, the MSRV, can't parse.
+[dependencies.reqwest]
+version = "0.13.5"
+default-features = false
+features = ["gzip", "http2", "rustls", "system-proxy"]
+optional = true
+
+[dev-dependencies]
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints.cargo]
+unused_dependencies = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+as_conversions = "deny"
+cargo = { level = "deny", priority = -1 }
+cargo_common_metadata = "deny"
+dbg_macro = "deny"
+error_impl_error = "deny"
+exhaustive_enums = "deny"
+exhaustive_structs = "deny"
+impl_trait_in_params = "deny"
+module_name_repetitions = "allow"
+multiple_crate_versions = "allow"
+partial_pub_fields = "deny"
+pedantic = { level = "deny", priority = -1 }
+redundant_pub_crate = "allow"
+self_named_module_files = "deny"
+str_to_string = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[lints.rust]
+let_underscore_drop = "deny"
+missing_debug_implementations = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+unnameable_types = "deny"
+unsafe_code = "forbid"
+unused_qualifications = "deny"
+
+[lints.rustdoc]
+bare_urls = "deny"
+broken_intra_doc_links = "deny"
+missing_crate_level_docs = "deny"
+private_intra_doc_links = "deny"
+unescaped_backticks = "deny"

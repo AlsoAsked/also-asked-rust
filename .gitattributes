@@ -1,6 +1,15 @@
 # BEGIN shared
 * text=auto eol=lf
+# Generated locale constants (plan section 2.4).
+**/locales_gen.go linguist-generated=true
+**/_locales.py linguist-generated=true
+**/locales.ts linguist-generated=true
+**/locales.rs linguist-generated=true
+**/Locales.cs linguist-generated=true
+**/Enum/Language.php linguist-generated=true
+**/Enum/Region.php linguist-generated=true
+*.snk binary
 *.png binary
 *.jpg binary
-*.snk binary
+*.gz binary
 # END shared

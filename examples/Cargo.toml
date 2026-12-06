@@ -1,0 +1,29 @@
+# Framework examples: a separate, unpublished crate with its own Cargo.lock, so framework dependencies never enter the
+# SDK's manifest, lockfile, cargo-deny run or MSRV job (plan section 2.17).
+[package]
+name = "alsoasked-examples"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "webhooks-axum"
+path = "webhooks/axum/main.rs"
+
+[dependencies]
+alsoasked = { path = ".." }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "sync"] }
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+
+[lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+unsafe_code = "forbid"
+
+# Its own workspace, outside the SDK's.
+[workspace]

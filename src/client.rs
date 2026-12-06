@@ -1,0 +1,300 @@
+//! The client and its builder.
+
+use core::{fmt, time::Duration};
+use std::sync::Arc;
+
+use crate::{
+    Account, Environment, Error, IdempotencyKey, PerformSearchRequest, ResponseMeta, Search,
+    SearchPage, SearchPager, StartSearchRequest, Transport, WaitForSearchRequest,
+};
+
+/// The AlsoAsked API client. Cheap to clone and safe to share across tasks; dropping it closes what
+/// it opened.
+///
+/// Every method needs a Tokio runtime with the time driver.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    environment: Environment,
+}
+
+impl Client {
+    /// Creates a client for an API key. The key's prefix picks the API: `aa-live-` the live API,
+    /// `aa-sandbox-` the sandbox.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for an empty key, a key with
+    /// whitespace or control characters, or an unknown prefix. The message never contains the key.
+    pub fn new(api_key: &str) -> Result<Self, Error> {
+        let _ = api_key;
+        unimplemented!()
+    }
+
+    /// Creates a client from `ALSOASKED_API_KEY`, and `ALSOASKED_BASE_URL` when it is set and not
+    /// empty.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) when `ALSOASKED_API_KEY` is
+    /// missing or the key or base URL is invalid.
+    pub fn from_env() -> Result<Self, Error> {
+        unimplemented!()
+    }
+
+    /// Starts a [`ClientBuilder`] for an API key, to set the client options.
+    pub fn builder(api_key: &str) -> ClientBuilder {
+        ClientBuilder {
+            api_key: api_key.to_owned(),
+            environment: None,
+            base_url: None,
+            request_timeout: None,
+            max_retries: None,
+            max_retry_wait: None,
+            transport: None,
+            user_agent_suffix: None,
+        }
+    }
+
+    /// Returns the API this client calls: live or sandbox.
+    #[must_use]
+    pub fn environment(&self) -> Environment {
+        self.inner.environment.clone()
+    }
+
+    /// Gets the account the API key belongs to, with its credits.
+    ///
+    /// # Errors
+    ///
+    /// Any [`ErrorKind`](crate::ErrorKind) a response or the connection can produce.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, or in one without the time driver.
+    pub async fn get_account(&self) -> Result<Account, Error> {
+        unimplemented!()
+    }
+
+    /// Lists one page of the search history, newest first. Sends only what is set: the server
+    /// defaults are page 1 and a count of 10 (1 to 100).
+    ///
+    /// # Errors
+    ///
+    /// Any [`ErrorKind`](crate::ErrorKind) a response or the connection can produce.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, or in one without the time driver.
+    pub async fn list_searches(
+        &self,
+        page: Option<i64>,
+        count: Option<i64>,
+    ) -> Result<SearchPage, Error> {
+        let _ = (page, count);
+        unimplemented!()
+    }
+
+    /// Gets a search by its ID.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::NotFound`](crate::ErrorKind::NotFound) when the search isn't in the search
+    /// history, or any other [`ErrorKind`](crate::ErrorKind) a response or the connection can
+    /// produce.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, or in one without the time driver.
+    pub async fn get_search(&self, search_id: &str) -> Result<Search, Error> {
+        let _ = search_id;
+        unimplemented!()
+    }
+
+    /// Deletes a search from the search history and returns the response's metadata.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::NotFound`](crate::ErrorKind::NotFound) when the search isn't in the search
+    /// history, or any other [`ErrorKind`](crate::ErrorKind) a response or the connection can
+    /// produce.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, or in one without the time driver.
+    pub async fn delete_search(&self, search_id: &str) -> Result<ResponseMeta, Error> {
+        let _ = search_id;
+        unimplemented!()
+    }
+
+    /// Performs a search and waits until it is complete.
+    ///
+    /// Costs one credit per unique term without stored results at depth 1 or 2, and four at depth
+    /// 3; `fresh` charges every term. On the sandbox every term costs sandbox credits whatever
+    /// `fresh` is. Terms that are equal after the server's trimming count once.
+    ///
+    /// Unlike the API's operation of the same name, this waits: one term is sent synchronously (the
+    /// server waits up to 90 seconds), more terms asynchronously and then polled. Typically 15 to
+    /// 30 seconds; it can take up to `wait_timeout` (20 minutes). In a web request, use
+    /// [`Client::start_search`] and a webhook instead. Set the inputs on the returned
+    /// [`PerformSearchRequest`], then await it.
+    ///
+    /// The request generates its idempotency key when created. If the call fails with
+    /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown), the search may
+    /// have been created and charged: to get it without paying twice, call `perform_search` again
+    /// with the same terms in the same order, the same inputs and `.idempotency_key(key)` with the
+    /// error's key, within 24 hours of the first attempt. Dropping the future neither stops nor
+    /// refunds the search.
+    pub fn perform_search<I, T>(&self, terms: I) -> PerformSearchRequest
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<String>,
+    {
+        PerformSearchRequest::new(self.clone(), terms.into_iter().map(Into::into).collect())
+    }
+
+    /// Starts a search and returns at once, before it is complete; get the outcome from a webhook
+    /// or [`Client::wait_for_search`].
+    ///
+    /// Costs one credit per unique term without stored results at depth 1 or 2, and four at depth
+    /// 3; `fresh` charges every term. On the sandbox every term costs sandbox credits whatever
+    /// `fresh` is. Terms that are equal after the server's trimming count once.
+    ///
+    /// If the call fails with
+    /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown), the search may
+    /// have been created and charged: to get it without paying twice, call `start_search` again
+    /// with the same terms in the same order, the same inputs and the error's idempotency key,
+    /// within 24 hours.
+    pub fn start_search<I, T>(&self, terms: I) -> StartSearchRequest
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<String>,
+    {
+        StartSearchRequest::new(self.clone(), terms.into_iter().map(Into::into).collect())
+    }
+
+    /// Waits for an existing search to complete, polling it.
+    ///
+    /// Polls 5, 15, 35 and 75 seconds after the call starts, then every 60 seconds, until the
+    /// search is complete, deleted or `wait_timeout` (20 minutes) passes.
+    pub fn wait_for_search(&self, search_id: &str) -> WaitForSearchRequest {
+        WaitForSearchRequest::new(self.clone(), search_id.to_owned())
+    }
+
+    /// Iterates over the whole search history, newest first, including deleted searches.
+    ///
+    /// Requests `count` searches per page (100 unless set), from `page` (1 unless set), skipping
+    /// searches it has already returned. To pace a long walk with `meta.rate_limit`, use
+    /// [`Client::list_searches`] instead.
+    pub fn iterate_searches(&self, page: Option<i64>, count: Option<i64>) -> SearchPager {
+        SearchPager::new(self.clone(), page, count)
+    }
+
+    /// Creates a new idempotency key (a random UUID v4) to store before calling
+    /// [`Client::perform_search`] or [`Client::start_search`].
+    #[must_use]
+    pub fn new_idempotency_key(&self) -> IdempotencyKey {
+        unimplemented!()
+    }
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("environment", &self.inner.environment)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Sets the client options, then [`ClientBuilder::build`] creates the [`Client`].
+#[must_use = "a builder does nothing until build() is called"]
+pub struct ClientBuilder {
+    #[expect(
+        dead_code,
+        reason = "read by build(), which the stub doesn't implement"
+    )]
+    api_key: String,
+    environment: Option<Environment>,
+    base_url: Option<String>,
+    request_timeout: Option<Duration>,
+    max_retries: Option<u32>,
+    max_retry_wait: Option<Duration>,
+    transport: Option<Arc<dyn Transport>>,
+    user_agent_suffix: Option<String>,
+}
+
+impl ClientBuilder {
+    /// Asserts the API the key belongs to. A key for the other API is a configuration error.
+    pub fn environment(mut self, environment: Environment) -> Self {
+        self.environment = Some(environment);
+        self
+    }
+
+    /// Sets the base URL: the origin plus the version path, such as `http://127.0.0.1:8080/v1.1`
+    /// for a mock server. Turns off the environment inference and the prefix check. `https` is
+    /// required, except to a loopback host.
+    pub fn base_url(mut self, base_url: &str) -> Self {
+        self.base_url = Some(base_url.to_owned());
+        self
+    }
+
+    /// Sets the time limit of each attempt, up to the response headers. Defaults to 130 seconds for
+    /// a synchronous `POST /search` and 30 seconds for everything else.
+    pub fn request_timeout(mut self, request_timeout: Duration) -> Self {
+        self.request_timeout = Some(request_timeout);
+        self
+    }
+
+    /// Sets how many times a request is retried after no response, a 5xx or a 429. Defaults to 2; 0
+    /// turns retries off.
+    pub fn max_retries(mut self, max_retries: u32) -> Self {
+        self.max_retries = Some(max_retries);
+        self
+    }
+
+    /// Sets the longest 429 `Retry-After` slept before a retry. Defaults to 60 seconds; zero raises
+    /// at once.
+    pub fn max_retry_wait(mut self, max_retry_wait: Duration) -> Self {
+        self.max_retry_wait = Some(max_retry_wait);
+        self
+    }
+
+    /// Sends requests through your own [`Transport`] instead of the built-in one.
+    pub fn http_client<T: Transport>(mut self, transport: T) -> Self {
+        self.transport = Some(Arc::new(transport));
+        self
+    }
+
+    /// Appends text to the `User-Agent`, after a space.
+    pub fn user_agent_suffix(mut self, user_agent_suffix: &str) -> Self {
+        self.user_agent_suffix = Some(user_agent_suffix.to_owned());
+        self
+    }
+
+    /// Creates the client.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for an invalid key, base URL
+    /// or environment, or when the `rustls` feature is off and no transport was set.
+    pub fn build(self) -> Result<Client, Error> {
+        unimplemented!()
+    }
+}
+
+impl fmt::Debug for ClientBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The API key is left out (plan section 2.2).
+        f.debug_struct("ClientBuilder")
+            .field("environment", &self.environment)
+            .field("base_url", &self.base_url)
+            .field("request_timeout", &self.request_timeout)
+            .field("max_retries", &self.max_retries)
+            .field("max_retry_wait", &self.max_retry_wait)
+            .field("transport", &self.transport)
+            .field("user_agent_suffix", &self.user_agent_suffix)
+            .finish_non_exhaustive()
+    }
+}

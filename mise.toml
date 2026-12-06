@@ -4,17 +4,136 @@ minimum_release_age = "7d"
 # BEGIN shared
 [tools]
 actionlint = "1.7.12"
+gh = "2.106.0"
+rumdl = "0.3.9"
 shellcheck = "0.11.0"
+typos = "1.52.2"
+vale = "3.28.1"
 zizmor = "1.33.1"
 # END shared
+biome = "2.6.9"
+cargo-deny = "0.22.2"
+"github:taiki-e/cargo-hack" = "0.6.46"
+tombi = "1.11.3"
+
+[env]
+# The stable toolchain is pinned in rust-toolchain.toml. The MSRV is Cargo.toml's rust-version. The nightly runs the
+# rustdoc JSON of the names check and, once it exists, the lowest-dependency leg (plan section 3); one date for both.
+RUST_MSRV = "1.88"
+RUST_NIGHTLY = "nightly-2026-11-28"
+
+[tasks.toolchain]
+description = "Install the pinned stable toolchain from rust-toolchain.toml"
+run = "rustup toolchain install"
+
+[tasks.fmt]
+description = "Format Rust, TOML and JSON, and regenerate the locale constants"
+run = [
+  "python3 tools/gen_locales.py",
+  "cargo fmt",
+  "cargo fmt --manifest-path examples/Cargo.toml",
+  "tombi format",
+  "biome format --write",
+]
 
 [tasks.lint]
-description = "Lint the workflows"
+description = "Formatters in check mode, linters, docs, the dependency audit and generated-file drift"
+depends = ["toolchain"]
 run = [
-  'actionlint -shellcheck="$(mise which shellcheck)"',
-  "zizmor --offline .",
+  'actionlint -config-file conformance/shared/actionlint.yaml -shellcheck="$(mise which shellcheck)"',
+  # An empty GH_TOKEN makes zizmor try (and fail) to authenticate even offline.
+  '[ -n "${GH_TOKEN:-}" ] || unset GH_TOKEN; [ -n "${GITHUB_TOKEN:-}" ] || unset GITHUB_TOKEN; zizmor --offline --config conformance/shared/zizmor.yml .',
+  "typos --config conformance/shared/_typos.toml",
+  "rumdl check --config conformance/shared/.rumdl.toml .",
+  "vale sync",
+  "vale README.md CHANGELOG.md",
+  # biome.json itself is left out: sync_shared.py writes it on one line, which Biome would reformat.
+  'files="$(git ls-files "*.json" ":!:biome.json")"; [ -z "$files" ] || biome ci $files',
+  "tombi format --check",
+  "python3 conformance/tools/sync_shared.py --check .",
+  "python3 conformance/ci/release/check_template.py .",
+  "python3 conformance/tools/readme_check.py README.md --language rust --pre-release",
+  "python3 conformance/tools/snippets.py check --language rust --target README.md --no-coverage",
+  "python3 tools/gen_locales.py --check",
+  "cargo fmt --check",
+  "cargo fmt --manifest-path examples/Cargo.toml --check",
+  "cargo clippy --locked --all-targets --all-features -- -D warnings",
+  'RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --all-features',
+  "cargo deny --locked check",
 ]
+
+[tasks.test]
+description = "The unit, integration and doc tests, with the default and with all features"
+depends = ["toolchain"]
+run = ["cargo test --locked", "cargo test --locked --all-features"]
+
+[tasks.features]
+description = "Every feature combination of the library lints clean"
+depends = ["toolchain"]
+# Not --no-dev-deps: it edits Cargo.toml, which changes the lockfile and fails --locked. --lib builds no dev-dependency.
+run = "cargo hack clippy --locked --lib --feature-powerset -- -D warnings"
+
+[tasks.msrv]
+description = "The library builds on the MSRV with every feature"
+run = [
+  'rustup toolchain install "$RUST_MSRV" --profile minimal',
+  'cargo "+$RUST_MSRV" check --locked --lib --all-features',
+]
+
+[tasks.nursery]
+description = "Advisory: clippy's nursery lints; never fails on a finding"
+depends = ["toolchain"]
+run = '''
+set -o pipefail
+out="$(mktemp)"
+cargo clippy --locked --all-targets --all-features --color never -- -W clippy::nursery -A clippy::redundant_pub_crate 2>&1 | tee "$out"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  { echo '## clippy nursery (advisory)'; echo; echo '```text'; grep -E '^(warning|error)' "$out" | sort | uniq -c || echo 'no findings'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+fi
+rm -f "$out"
+'''
+
+[tasks.names]
+description = "The names check: rustdoc JSON on the pinned nightly, then conformance/tools/surface.py"
+run = [
+  'rustup toolchain install "$RUST_NIGHTLY" --profile minimal',
+  'cargo "+$RUST_NIGHTLY" rustdoc --locked --lib --all-features --target-dir target/names -- -Z unstable-options --output-format json',
+  "python3 tools/surface.py target/names/doc/alsoasked.json Cargo.toml > target/names/surface.json",
+  "python3 conformance/tools/surface.py check --language rust --actual target/names/surface.json",
+]
+
+[tasks.examples]
+description = "Build and lint the framework examples crate (its own lockfile, outside the SDK)"
+depends = ["toolchain"]
+run = [
+  "cargo build --locked --examples",
+  "cargo clippy --locked --manifest-path examples/Cargo.toml --all-targets -- -D warnings",
+]
+
+[tasks.package]
+description = "Package the crate and run the publish dry run (nothing is uploaded)"
+depends = ["toolchain"]
+run = "cargo publish --dry-run --locked"
+
+[tasks.package-hash]
+description = "Package without verifying and print the .crate's SHA-256 (the reproducibility check, plan section 4.8)"
+depends = ["toolchain"]
+run = '''
+set -eu
+cargo package --no-verify --locked
+version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+crate="target/package/alsoasked-${version}.crate"
+line="$(sha256sum "$crate")"
+echo "$line"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  { echo "## cargo package"; echo; echo "commit $(git rev-parse HEAD), $(rustc --version)"; echo; echo '```text'; echo "$line"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+fi
+'''
 
 [tasks.check]
 description = "Run every check CI runs on a push"
-depends = ["lint"]
+depends = ["lint", "test", "features", "msrv", "names", "examples", "package"]
+
+[tasks.sync-shared]
+description = "Copy the shared blocks of mise.toml, .editorconfig and .gitattributes into this repo"
+run = "python3 conformance/tools/sync_shared.py --write ."

@@ -1,0 +1,6 @@
+# This repo's words, layered over conformance/shared/_typos.toml (plan section 4.7).
+[default.extend-words]
+# Region codes in the generated locale constants: Bosnia and Herzegovina, Faroe Islands, Pitcairn Islands.
+ba = "ba"
+fo = "fo"
+pn = "pn"

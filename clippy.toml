@@ -1,0 +1,10 @@
+# Lint the public API too until the 1.0.0 baseline; then set this to true (plan section 3).
+avoid-breaking-exported-api = false
+# Names doc-markdown would otherwise ask to put in backticks; ".." keeps clippy's defaults.
+doc-valid-idents = ["AlsoAsked", "McDonald", ".."]
+allow-dbg-in-tests = true
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
