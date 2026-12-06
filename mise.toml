@@ -83,6 +83,8 @@ run = [
 [tasks.nursery]
 description = "Advisory: clippy's nursery lints; never fails on a finding"
 depends = ["toolchain"]
+# mise runs scripts with sh, which is dash on Ubuntu; this one needs bash.
+shell = "bash -c"
 run = '''
 set -o pipefail
 out="$(mktemp)"
@@ -118,6 +120,8 @@ run = "cargo publish --dry-run --locked"
 [tasks.package-hash]
 description = "Package without verifying and print the .crate's SHA-256 (the reproducibility check, plan section 4.8)"
 depends = ["toolchain"]
+# mise runs scripts with sh, which is dash on Ubuntu; this one needs bash.
+shell = "bash -c"
 run = '''
 set -eu
 cargo package --no-verify --locked

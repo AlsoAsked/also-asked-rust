@@ -336,9 +336,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # AMD and Intel; each has a 4 vCPU, 16 GiB size (c7a and c7i have no 16 GiB size at 4 vCPUs).
         family:
           - m7a
-          - c7i
+          - m7i
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=${{ matrix.family }}
     timeout-minutes: 15
     steps:
