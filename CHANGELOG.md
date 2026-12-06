@@ -10,7 +10,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - A signature-only stub of the v1 surface: `Client`, `ClientBuilder`, the builders for `perform_search`,
   `start_search` and `wait_for_search`, awaited through `IntoFuture`, `SearchPager`, the models, `Error` with `ErrorKind`, the `Transport` trait, `verify_webhook` and
-  `alsoasked::testing`. Every body panics with "not implemented".
+  `alsoasked::testing`. Every body panics with "not implemented". The `.crate` holds only `src/`, the README,
+  the changelog and the licence.
 - `Language` and `Region` constants generated from the conformance repo's `locales.json`, as open-enum newtypes
   with associated constants such as `Language::ZH_CN`.
 - The conformance repo as a submodule at `conformance/`, the names check against its names table, and the README

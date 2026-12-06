@@ -11,7 +11,8 @@ repository = "https://github.com/AlsoAsked/also-asked-rust"
 license = "MIT"
 keywords = ["alsoasked", "api-client", "people-also-ask", "seo", "serp"]
 categories = ["api-bindings", "web-programming::http-client"]
-include = ["/src/**/*.rs", "/examples/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+# Cargo leaves examples/ out of the .crate in any case: examples/Cargo.toml makes it a separate package.
+include = ["/src/**/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
 all-features = true
