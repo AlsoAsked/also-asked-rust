@@ -1,0 +1,6 @@
+# BEGIN shared
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.snk binary
+# END shared
