@@ -23,6 +23,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - The conformance submodule moves to b29858b, whose names table lists the stub's names, so the names check
   reports no problems. `biome.json` is in Biome's multi-line format and the lint checks it again.
+- The conformance submodule moves to fc35551, where the owner has accepted the proposed names and Rust's
+  enum-constant form (`Language::ZH_CN`, `#[non_exhaustive]` `WebhookFormat`) is stated in the case rules.
 
 ### Fixed
 
