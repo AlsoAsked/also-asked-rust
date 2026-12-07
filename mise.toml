@@ -47,8 +47,7 @@ run = [
   "rumdl check --config conformance/shared/.rumdl.toml .",
   "vale sync",
   "vale README.md CHANGELOG.md",
-  # biome.json itself is left out: sync_shared.py writes it on one line, which Biome would reformat.
-  'files="$(git ls-files "*.json" ":!:biome.json")"; [ -z "$files" ] || biome ci $files',
+  'files="$(git ls-files "*.json")"; [ -z "$files" ] || biome ci $files',
   "tombi format --check",
   "python3 conformance/tools/sync_shared.py --check .",
   "python3 conformance/ci/release/check_template.py .",

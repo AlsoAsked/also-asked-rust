@@ -19,6 +19,11 @@ All notable changes to this project are documented in this file. The format is b
 - CI on push: lint, tests, every feature combination, the MSRV build, the names check, the examples, the publish
   dry run, the package hash on two runners (m7a and m7i) and the advisory clippy nursery run.
 
+### Changed
+
+- The conformance submodule moves to b29858b, whose names table lists the stub's names, so the names check
+  reports no problems. `biome.json` is in Biome's multi-line format and the lint checks it again.
+
 ### Fixed
 
 - `SECURITY.md` writes the email address in angle brackets, as the Markdown lint asks.
