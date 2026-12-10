@@ -27,6 +27,8 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
   reports no problems. `biome.json` is in Biome's multi-line format and the lint checks it again.
 - The conformance submodule moves to fc35551, where the owner has accepted the proposed names and Rust's
   enum-constant form (`Language::ZH_CN`, `#[non_exhaustive]` `WebhookFormat`) is stated in the case rules.
+- The conformance submodule moves to contract-v1.1.15 and `mise run sync-shared` refreshes the shared files.
+- `serde` is locked at 1.0.228 in both lockfiles, as 1.0.229 was yanked and the advisories check rejects it.
 
 ### Fixed
 
