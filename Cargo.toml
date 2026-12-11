@@ -26,6 +26,11 @@ rustls = ["dep:reqwest"]
 # verify_webhook and alsoasked::testing.
 webhooks = []
 
+# verify_webhook and alsoasked::testing need the `webhooks` feature; the other examples build without it.
+[[example]]
+name = "sign_webhook"
+required-features = ["webhooks"]
+
 [dependencies]
 bytes = "1.12.2"
 futures-core = { version = "0.3.34", default-features = false, optional = true }

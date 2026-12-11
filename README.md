@@ -1,12 +1,10 @@
-# AlsoAsked Rust client
+# AlsoAsked Rust SDK
 
-Package `alsoasked`, import `alsoasked`
+The official Rust client for the [AlsoAsked API](https://developers.alsoasked.com). Give it a list of terms and get
+back the People Also Ask questions for each one, as a tree of typed structs.
 
-Pre-release; names may change before 1.0.0. This is a signature-only stub: nothing is published, and every call
-panics with "not implemented".
-
-The Rust client for the [AlsoAsked API](https://developers.alsoasked.com): perform searches, read the search history
-and verify webhook events.
+> This crate is a pre-release; names may change before 1.0.0. Today it is a signature-only stub: nothing is published,
+> and every call panics with "not implemented".
 
 ## Install
 
@@ -14,11 +12,14 @@ and verify webhook events.
 cargo add alsoasked tokio --features tokio/macros,tokio/rt-multi-thread
 ```
 
-Needs Rust 1.88 or later and a Tokio 1.x runtime with the time driver.
+Requires Rust 1.88 or later. The SDK is async and every call needs a Tokio runtime with the time driver, which
+`#[tokio::main]` starts, so the command adds `tokio` too.
 
 ## Quick start
 
-Create a sandbox key at <https://alsoasked.com/developer/keys> (any plan) and set `ALSOASKED_API_KEY`.
+Create an API key at <https://alsoasked.com/developer/keys> and set it as `ALSOASKED_API_KEY`. Start with a sandbox
+key (`aa-sandbox-...`): any account can create one, and the sandbox API returns test results and uses separate sandbox
+credits. A live key (`aa-live-...`) calls the live API, which needs a Pro plan.
 
 <!-- snippet: quickstart -->
 ```rust
@@ -27,121 +28,130 @@ use alsoasked::Client;
 #[tokio::main]
 async fn main() -> Result<(), alsoasked::Error> {
     let client = Client::from_env()?;
-    let search = client.perform_search(["how to brew coffee"]).await?;
+    let search = client
+        .perform_search(["how to brew coffee"])
+        .language("en")
+        .region("gb")
+        .await?;
+
     for query in &search.queries {
-        if query.is_success() {
-            println!("{}", query.term);
-            for result in query.results_depth_first() {
-                println!("  {}", result.question);
-            }
-        } else {
-            println!("{}: {}", query.term, query.status);
+        println!("{}", query.term);
+        if !query.is_success() {
+            println!("  status: {}", query.status);
+        }
+        for result in query.results_depth_first() {
+            println!("  {}", result.question);
         }
     }
-    println!("credits: {:?}", search.meta.and_then(|meta| meta.credits));
+    println!("Credits left: {:?}", search.meta.and_then(|m| m.credits));
     Ok(())
 }
 ```
 
-`perform_search` waits until the search is complete: typically 15 to 30 seconds, and up to 20 minutes. In a web
-request, use `start_search` and a webhook instead.
+Three things to know before you build on this:
 
-## Configuration
+- **`perform_search()` waits for the results**, typically 15 to 30 seconds. In a web request, use `start_search()` and
+  a [webhook](#webhooks) instead.
+- **Every term has its own status.** A search with the status `success` can still hold a term with `no_results` or
+  `error`, so check `query.is_success()`.
+- **Results are a tree.** Each question has the questions that appeared under it:
 
-- The key's prefix picks the API: `aa-live-` the live API, `aa-sandbox-` the sandbox. `Client::builder(key)` sets the
-  options: `environment` (an assertion, checked against the key), `base_url`, `request_timeout`, `max_retries`,
-  `max_retry_wait`, `http_client` and `user_agent_suffix`. Durations are `std::time::Duration`.
-- `Client::from_env()` also reads `ALSOASKED_BASE_URL` when it is set, for example to reach a mock server.
-- The client is cheap to clone and safe to share across tasks. The SDK is async only. A synchronous program calls it
-  through `tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(...)`.
-- Search inputs are methods on the request `perform_search` and `start_search` return: `language`, `region`, `depth`,
-  `fresh`, `notify_webhooks`, `coordinates`, `idempotency_key` and `deadline`. Language and region codes are
-  case-sensitive and are the API's codes (`Language::IW`, not `he`, for Hebrew), so use the constants.
-- Features: `rustls` (default) is the built-in transport, `webhooks` (default) adds `verify_webhook` and
-  `alsoasked::testing`, and `futures-03` makes `SearchPager` a `futures_core::Stream`.
+```text
+Search          id, status, depth, language, region, created_at
+├─ meta         request_id, credits, rate_limit
+└─ queries[]    one Query per term: term, status
+   └─ results[]     SearchResult: question, answer_excerpt, answer_href, answer_page_title, ai_overview, position
+      └─ results[]  the child questions, down to the search's depth
+```
 
-## Errors
+`results_depth_first()` on a search, query or result walks the whole tree in one loop.
 
-Every error is an `alsoasked::Error`. Branch on `error.kind()`, always with a default arm, because later releases
-can add kinds.
+## What the client does
 
-<!-- snippet: handle_errors -->
+| Call | What it does |
+|---|---|
+| `perform_search(terms)` | Perform a search and wait until it is complete. Costs credits. |
+| `start_search(terms)` | Start a search and return at once. Costs credits. |
+| `wait_for_search(search_id)` | Wait for a search you started, polling until it is complete. |
+| `get_search(search_id)` | Get a search and its results, in whatever state it is. |
+| `list_searches(page, count)` | Get one page of the search history, newest first. |
+| `iterate_searches(page, count)` | Loop over the whole search history, with `try_next()`. |
+| `delete_search(search_id)` | Delete a search from the search history. |
+| `get_account()` | Get the account, its plan and the credits left. |
+| `verify_webhook(raw_body, headers, signing_key)` | Check a webhook request is from AlsoAsked and read its event. |
+
+Every method and every field has a doc comment, so your editor (or your coding assistant) shows the details where you
+need them.
+
+## Search options
+
+<!-- snippet: search_options -->
 ```rust
-use alsoasked::{Client, Error, ErrorKind};
-
-fn advice(error: &Error) -> &'static str {
-    match error.kind() {
-        ErrorKind::Configuration => "fix the API key or the client options",
-        ErrorKind::InvalidArgument => "fix the argument the error names; nothing was sent",
-        ErrorKind::Authentication => "check the API key, and that API access is on for the account",
-        ErrorKind::InsufficientPlan => "the plan has no API access",
-        ErrorKind::InsufficientCredits => "buy credits, or wait for the plan's credits to reset",
-        ErrorKind::BadRequest => "the request body wasn't valid JSON",
-        ErrorKind::Validation => "fix the inputs the field errors name",
-        ErrorKind::NotFound => "the search isn't in the search history",
-        ErrorKind::UnknownEndpoint => "check that the base URL ends with /v1.1",
-        ErrorKind::MethodNotAllowed => "check the base URL; the method isn't allowed there",
-        ErrorKind::IdempotencyKeyMismatch => "use a new idempotency key for a different search",
-        ErrorKind::RateLimit => "wait for retry_after, then try again",
-        ErrorKind::Server => "try again; no search was charged",
-        ErrorKind::Api => "try again later, and give support the request ID",
-        ErrorKind::UnexpectedResponse => "give support the request ID",
-        ErrorKind::ApiConnection => "check the network, then try again",
-        ErrorKind::ApiTimeout => "try again, or raise request_timeout",
-        ErrorKind::SearchOutcomeUnknown => {
-            "resend with the same terms and the error's idempotency key"
-        }
-        ErrorKind::SearchWaitTimeout => "call wait_for_search with the error's search ID",
-        ErrorKind::SearchDeleted => "the search was deleted",
-        ErrorKind::WebhookVerification => "answer 401",
-        ErrorKind::WebhookMalformedBody => "answer 2xx and log the event",
-        ErrorKind::WebhookBodyTooLarge => "answer 413 and log the event",
-        _ => "an error kind this version of the example doesn't know",
-    }
-}
+use alsoasked::{Client, Language, Region};
 
 #[tokio::main]
-async fn main() {
-    let result = match Client::from_env() {
-        Ok(client) => client.get_account().await,
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(account) => println!("{} credits", account.credits),
-        Err(error) => {
-            println!("{error}: {}", advice(&error));
-            println!(
-                "request ID {:?}, Ray ID {:?}, retryable {}",
-                error.request_id(),
-                error.ray_id(),
-                error.is_retryable()
-            );
-        }
+async fn main() -> Result<(), alsoasked::Error> {
+    let client = Client::from_env()?;
+    let search = client
+        .perform_search(["When to plant out broad beans?", "How to grow broad beans?"])
+        .language(Language::EN)
+        .region(Region::GB)
+        .depth(3)
+        .await?;
+    if let Some(status) = &search.status {
+        println!("Search {}: {status}", search.id);
     }
+    Ok(())
 }
 ```
 
-`error.is_retryable()` says whether sending the exact call again is safe. It is false for
-`ErrorKind::SearchOutcomeUnknown`: the search may have been created and charged, so resend with the same terms in the
-same order, the same inputs and `.idempotency_key(key)` with `error.idempotency_key()`, before
-`error.retry_before()`.
+Each option is a method on the request that `perform_search()` and `start_search()` return: set them, then `.await`
+it.
 
-## Retrying yourself
+| Option | API default | What it does |
+|---|---|---|
+| `language`, `region` | `en`, `us` | Use the `Language` and `Region` constants: the codes are the API's own and case-sensitive. |
+| `depth` | 2 | Levels of child questions, 1 to 3. |
+| `fresh` | `false` | Fetch new results even when the API has stored results for a term. |
+| `coordinates` | none | A `Coordinates::new(latitude, longitude)` to search from. |
+| `notify_webhooks` | `true` | Send webhook events for this search. |
+| `idempotency_key` | generated | See [Retrying without paying twice](#retrying-without-paying-twice). |
 
-Create the idempotency key outside your retry loop with `client.new_idempotency_key()`, and pass it with
-`.idempotency_key(key)` on every attempt, with the same terms in the same order. A resend within 24 hours returns
-the search the key created without charging again.
+A term costs one credit at depth 1 or 2 and four at depth 3. Terms the API already has stored results for are free,
+unless you set `.fresh(true)`.
 
-## Queue jobs
+## Start now, collect later
 
-Store the idempotency key with the job when you enqueue it, and pass it on every run, so a redelivery or a cron
-re-run gets the same search back.
+`start_search()` returns as soon as the search exists. Collect the results from a webhook, or wait for them yourself:
+
+<!-- snippet: start_and_wait -->
+```rust
+use std::time::Duration;
+
+use alsoasked::Client;
+
+#[tokio::main]
+async fn main() -> Result<(), alsoasked::Error> {
+    let client = Client::from_env()?;
+    let pending = client
+        .start_search(["When to plant out broad beans?"])
+        .await?;
+    println!("Started {}", pending.id);
+
+    let search = client
+        .wait_for_search(&pending.id)
+        .wait_timeout(Duration::from_secs(120))
+        .await?;
+    if let Some(status) = &search.status {
+        println!("{}: {status}", search.id);
+    }
+    Ok(())
+}
+```
 
 ## Webhooks
 
-Verify each delivery inside the request handler with the raw body bytes, then queue the event's `search.id`. This
-axum handler answers 401 to a request that fails verification, 2xx to an authentic body it can't use, 413 to a body
-over the limit, and 2xx to an event from the other environment, which it ignores.
+`verify_webhook()` verifies the signature and the timestamp, then returns the event with its search. In axum:
 
 <!-- snippet: webhooks_axum -->
 ```rust
@@ -215,66 +225,176 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-| Framework | Handler | Body limit |
-|---|---|---|
-| axum | [examples/webhooks/axum](examples/webhooks/axum/main.rs) | `DefaultBodyLimit` is 2 MB; raised with `DefaultBodyLimit::max` |
-| actix-web | not written yet | `PayloadConfig` is 256 KiB; raise it with `PayloadConfig::limit` |
+- The signing key is `ALSOASKED_WEBHOOK_SIGNING_KEY`, read here when the app starts.
+- Pass the raw body (the `Bytes` extractor), verify inside the request handler, answer with a 2xx within 30 seconds,
+  and do the work in a queued job.
+- Events can arrive when a search is created, when it starts and when it finishes, and one can be delivered more than
+  once. Deduplicate on `event.event_id`, and let the job check `is_complete()` on the search it fetches.
+- One signing key signs live and sandbox events, so the handler ignores the events of the other environment.
+- An event carries the whole search, so a large search is a large request: about 250 MB for 1,000 terms at depth 3.
+  axum refuses a body over `DefaultBodyLimit` (2 MB by default) before your code runs. The handler raises it to 1 GiB
+  with `.layer(DefaultBodyLimit::max(1 << 30))`. Or set `.notify_webhooks(false)` for large searches and collect them
+  with `get_search()`.
 
-- AlsoAsked waits 30 seconds for the whole delivery, so receive, verify and answer within that time. A handler that
-  answers later may still have received the event, and it is sent again with the same `event_id`.
-- Answer with an empty or tiny body; a response body over 1 MiB fails the attempt.
-- HTTPS endpoints need a valid certificate from a public CA, with its full chain.
-- Redirects aren't followed. There are up to 10 attempts over about 45 minutes. Every retry has a new timestamp and
-  signature, the same `event_id`, and a body rebuilt from the current search. Deduplicate on `event.event_id` and
-  branch on `event.search.status`.
-- Test your handler with `alsoasked::testing::sign_webhook_for_testing`.
+The handler is in the examples as
+[`webhooks/axum`](https://github.com/AlsoAsked/also-asked-rust/tree/main/examples/webhooks/axum).
 
-## Rate limits
+## Errors
 
-The API allows 200 requests per rolling 5 minutes, per API key and per IP. The SDK sleeps out a 429's `Retry-After`
-up to `max_retry_wait` (60 seconds by default), then returns `ErrorKind::RateLimit` with `retry_after()`. Pace a long
-walk of the search history with `list_searches` and its `meta.rate_limit`.
+Every error the SDK returns is an `alsoasked::Error`. Match on `error.kind()` for the cases you handle differently,
+then end with a wildcard arm, because later releases can add kinds:
 
-## Large bodies
+<!-- snippet: catch_errors -->
+```rust
+use alsoasked::{Client, ErrorKind};
 
-A 1,000-term search is about 67 MB at depth 2 and about 250 MB at depth 3. The client buffers each response and
-webhook body in memory. For searches that large, set `notify_webhooks(false)` and poll.
+#[tokio::main]
+async fn main() -> Result<(), alsoasked::Error> {
+    let client = Client::from_env()?;
 
-## Blocking times
+    match client.perform_search(["how to make cold brew"]).await {
+        Ok(search) => println!("Search {} is complete", search.id),
+        Err(error) => match error.kind() {
+            ErrorKind::InsufficientCredits => println!("Out of credits"),
+            ErrorKind::RateLimit => {
+                let wait = error.retry_after().unwrap_or_default();
+                println!("Rate limited; retry after {} seconds", wait.as_secs());
+            }
+            ErrorKind::Validation => {
+                for field_error in error.field_errors() {
+                    let field = field_error.field.as_deref().unwrap_or("body");
+                    println!("{field}: {}", field_error.message);
+                }
+            }
+            _ => println!(
+                "{error} (request ID {})",
+                error.request_id().unwrap_or("none")
+            ),
+        },
+    }
+    Ok(())
+}
+```
 
-Worst case to the last response headers, under the defaults:
-
-| Call | Worst case |
+| Kind | When |
 |---|---|
-| `get_account`, `list_searches`, `get_search`, `delete_search` | about 2.5 minutes |
-| `start_search` | about 2.8 minutes |
-| `perform_search`, one term (the `POST`) | about 4.2 minutes |
-| `perform_search` and `wait_for_search`, whole call | 20 minutes (`wait_timeout`) |
+| `Authentication`, `InsufficientPlan`, `InsufficientCredits`, `Validation`, `NotFound`, `RateLimit`, `Server`, `Api` | The API answered with an error; `error.status_code()` has the HTTP status. `Api` is a response with no kind of its own. |
+| `ApiConnection`, `ApiTimeout` | No response arrived. |
+| `SearchOutcomeUnknown` | A search was sent but no answer came back, so it may exist. See the next section. |
+| `SearchWaitTimeout` | The search is still running. Carry on with `wait_for_search()` and `error.search_id()`. |
+| `Configuration`, `InvalidArgument` | The key, an option or an argument is wrong; nothing was sent. |
 
-Reading a large body adds time that only the body inactivity limit bounds. To bound a whole call, set
-`.deadline(instant)` on the request; serverless handlers should also set `max_retry_wait` to zero.
+[`examples/handle_errors.rs`](https://github.com/AlsoAsked/also-asked-rust/blob/main/examples/handle_errors.rs) has an
+arm for every kind.
 
-## Network
+The SDK already retries connection failures, 5xx responses and short rate-limit waits, twice by default. The rate limit
+is 200 requests per rolling 5 minutes, per API key and per IP address. Every error has `is_retryable()` and, for
+support, `request_id()`.
 
-The built-in transport is reqwest with rustls. It uses the system proxy settings (`HTTPS_PROXY`, `NO_PROXY`), but not
-SOCKS proxies. On Linux, TLS trusts the system CA bundle, so `FROM scratch` and other minimal images need the
-`ca-certificates` package. For anything else, implement `Transport` over your own client; it must not follow
-redirects.
+## Retrying without paying twice
 
-## Verifying a release
+A search costs credits, so never send one twice by accident. Create an idempotency key, keep it with the work (the
+queue job, the database row), and pass it every time that work runs:
 
-Nothing is released yet. Releases will carry a GitHub artifact attestation of the `.crate`, checked with
-`gh attestation verify` (gh 2.102.0 or later). Builds run on AlsoAsked's own runners, so
-`--deny-self-hosted-runners` rejects them.
+<!-- snippet: idempotency_key -->
+```rust
+use alsoasked::Client;
 
-## Support policy
+#[tokio::main]
+async fn main() -> Result<(), alsoasked::Error> {
+    let client = Client::from_env()?;
+    let terms = ["When to plant out broad beans?"];
 
-This SDK targets the AlsoAsked API v1.1. The MSRV rises only in a minor release, and never to a Rust release less than
-six months old. Only the latest major version gets fixes. Report security problems as [SECURITY.md](SECURITY.md)
-says.
+    // Once, when you create the job. Store it with the job.
+    let key = client.new_idempotency_key();
 
-## Links
+    // Each time the job runs. A repeat returns the search the key created and doesn't charge again.
+    let search = client
+        .perform_search(terms)
+        .idempotency_key(key.clone())
+        .await?;
+    if let Some(status) = &search.status {
+        println!("Search {}: {status}", search.id);
+    }
+    Ok(())
+}
+```
 
-- [API reference](https://developers.alsoasked.com) and its [llms.txt](https://developers.alsoasked.com/llms.txt)
-- [Examples](examples/)
-- [Changelog](CHANGELOG.md)
+A key works for 24 hours, and the terms (in the same order) and the options must be the same each time. To keep a key
+with the work, store `key.as_str()` and read it back with `.parse::<IdempotencyKey>()`. If you didn't pass a key and
+get a `SearchOutcomeUnknown` error, the error has the key the SDK generated: send the same search again with
+`error.idempotency_key()` rather than starting a new one.
+
+## Configuration
+
+`Client::builder(api_key)` takes these as methods, then `build()` creates the client. `Client::from_env()` and
+`Client::new(api_key)` use the defaults. Durations are `std::time::Duration`.
+
+<!-- snippet: configuration -->
+```rust
+use alsoasked::{Client, Environment};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let api_key = std::env::var("ALSOASKED_API_KEY")?;
+    let client = Client::builder(&api_key)
+        .environment(Environment::SANDBOX)
+        .max_retries(0)
+        .build()?;
+    println!("Credits: {}", client.get_account().await?.credits);
+    Ok(())
+}
+```
+
+| Option | Default | What it does |
+|---|---|---|
+| `environment` | from the key | Insist on `Environment::SANDBOX` or `Environment::LIVE`; a key for the other one is a `Configuration` error. Use it in tests. |
+| `request_timeout` | 30 seconds, or 130 for `perform_search()` | How long to wait for each response. |
+| `max_retries` | 2 | Automatic retries. 0 turns them off. |
+| `max_retry_wait` | 60 seconds | The longest rate-limit wait the SDK sleeps through before it returns the error instead. |
+| `http_client` | reqwest with rustls | Your own `Transport`. Turn redirects off in it, or a redirect would send your API key to another host. |
+| `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
+| `user_agent_suffix` | none | Text added to the `User-Agent` header. |
+
+`perform_search()`, `start_search()` and `wait_for_search()` also take `.deadline()`, a `std::time::Instant` that
+bounds the whole call, retries included. `perform_search()` and `wait_for_search()` take `.wait_timeout()`, 20 minutes
+by default.
+
+## Testing
+
+Use a sandbox key and `.environment(Environment::SANDBOX)`, so a test can never spend live credits. To test without
+the network, pass a mock `Transport` as `http_client`. To test your webhook handler,
+`testing::sign_webhook_for_testing()` signs a sample body the way AlsoAsked does:
+
+<!-- snippet: sign_webhook -->
+```rust
+use alsoasked::{
+    testing::{SAMPLE_WEBHOOK_BODY, sign_webhook_for_testing},
+    verify_webhook,
+};
+use jiff::Timestamp;
+
+fn main() -> Result<(), alsoasked::Error> {
+    let body = SAMPLE_WEBHOOK_BODY.as_bytes();
+    let headers = sign_webhook_for_testing(body, "a-test-signing-key", Timestamp::now());
+
+    let event = verify_webhook(body, &headers, "a-test-signing-key")?;
+    let event_id = event.event_id.as_deref().unwrap_or("none");
+    println!("Event {event_id} for search {}", event.search.id);
+    Ok(())
+}
+```
+
+The timestamp is a `jiff::Timestamp`, so the test needs the `jiff` crate too.
+
+## More
+
+- [API documentation](https://developers.alsoasked.com): the endpoints, webhooks, rate limits and credits in full
+- [Examples](https://github.com/AlsoAsked/also-asked-rust/tree/main/examples): the README's examples, an arm for every
+  error kind and the axum webhook handler
+- [CHANGELOG.md](CHANGELOG.md)
+- Bugs and feature requests: [open an issue](https://github.com/AlsoAsked/also-asked-rust/issues). Help with your
+  account: [alsoasked.com/contact](https://alsoasked.com/contact)
+- [SECURITY.md](SECURITY.md): reporting a security problem, the supported versions and verifying a release
+
+This crate follows semantic versioning and targets API v1.1. Only the latest major version gets fixes. MIT licence.

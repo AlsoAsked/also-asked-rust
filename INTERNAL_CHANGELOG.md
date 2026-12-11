@@ -21,6 +21,18 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Changed
 
+- The README follows the new template of the conformance contract (v1.1.18): eleven short sections
+  led by tasks, in the order and the wording of the other SDKs' READMEs. The Cargo features, the large-body figures,
+  the blocking times, the network notes, the webhook delivery facts and the retry and queue-job notes leave it for the
+  SDK's docs page; the support policy and the release verification move to SECURITY.md as "Supported versions" and
+  "Verifying a release". The README no longer links an `llms.txt`.
+- Every runnable README block is still an example region. New, as examples of the SDK's own crate beside
+  `quickstart.rs`: `search_options.rs`, `start_and_wait.rs`, `catch_errors.rs`, `idempotency_key.rs`,
+  `configuration.rs` and `sign_webhook.rs`. They build and lint, but the stub can't run them. `sign_webhook` is listed
+  in `Cargo.toml` with `required-features = ["webhooks"]`, so the examples still build without the default features.
+  `quickstart.rs` matches the TypeScript SDK's quick start: its term, language, region and printed lines.
+- The conformance submodule moves from contract-v1.1.15 to the contract-v1.1.18 tag, which holds this template, its
+  README check and the mock sessions of the new examples.
 - The development history moved from `CHANGELOG.md` to this file. `CHANGELOG.md` now lists only the changes users of the SDK need to know about, starting with "Initial release".
 - The conformance submodule moves to 234d219, the commit the contract-v1.0.0 tag will name.
 - The conformance submodule moves to b29858b, whose names table lists the stub's names, so the names check
