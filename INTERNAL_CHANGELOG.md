@@ -24,7 +24,7 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 - `testing::SAMPLE_WEBHOOK_BODY` holds the contract's sample body, exactly the bytes of the conformance suite's
   `full-success-depth-3-v1.1.json` (contract v1.3.0, `helpers/sample-webhook-body`), in place of an empty string, and
   its doc comment says it is a live search. A test compares it with the suite's file byte for byte.
-- The conformance submodule moves from contract-v1.1.18 to the contract-v1.3.1 tag. The names check, the README
+- The conformance submodule moves from contract-v1.1.18 to the contract-v1.3.2 tag. The names check, the README
   check and the snippet check pass unchanged; the doc comments state the contract's new rules: the base URLs and
   option values `ClientBuilder::build` refuses (a zero `request_timeout`, a `user_agent_suffix` that isn't printable
   ASCII), API keys with a character outside printable ASCII, identical terms refused with a 422 (the
