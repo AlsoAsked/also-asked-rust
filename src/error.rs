@@ -32,8 +32,11 @@ struct Inner {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// A bad API key or prefix, an environment that doesn't match the key, a blank webhook signing
-    /// key, or an option the transport can't honour. Fix the configuration; nothing was sent.
+    /// A bad API key or prefix, an environment that doesn't match the key, a base URL or option
+    /// value the builder refuses, a webhook signing key that is empty or whose first or last
+    /// character is a space or outside printable ASCII, or an option the transport can't honour.
+    /// Fix the configuration; nothing was sent. The message never contains a key or a base URL's
+    /// userinfo.
     Configuration,
     /// A call argument failed a local check, named by [`Error::argument`]; nothing was sent.
     InvalidArgument,
@@ -59,12 +62,15 @@ pub enum ErrorKind {
     Validation,
     /// `idempotency_key_mismatch` (422): the key was used for a different search.
     IdempotencyKeyMismatch,
-    /// `rate_limit_exceeded`, or any 429; [`Error::retry_after`] says how long to wait.
+    /// `rate_limit_exceeded`, or any 429 whatever its body, whose [`Error::error_type`] keeps the
+    /// body's type; [`Error::retry_after`] says how long to wait.
     RateLimit,
     /// `internal_server` (500): the request created no charged search, or its incomplete terms were
     /// refunded.
     Server,
-    /// A redirect, or a complete 2xx body that isn't JSON or doesn't decode.
+    /// A redirect, or a complete 2xx body that isn't JSON or doesn't decode: one that starts with a
+    /// UTF-8 byte order mark, has an `id` that is missing or isn't a JSON string, or has a
+    /// `Content-Encoding` the SDK can't decode.
     UnexpectedResponse,
     /// No response after the retries: connect, reset or TLS failure, or a 2xx body cut off
     /// mid-transfer.
@@ -83,8 +89,9 @@ pub enum ErrorKind {
     SearchDeleted,
     /// The webhook request isn't authentic or is stale, for [`Error::reason`]. Answer 401.
     WebhookVerification,
-    /// The webhook body is authentic but empty, not a JSON object, or can't be decoded. Answer 2xx
-    /// and log it.
+    /// The webhook body is authentic but empty, not a JSON object, or can't be decoded: one that
+    /// starts with a UTF-8 byte order mark, or whose `event_id` or `id` isn't a JSON string,
+    /// included. Answer 2xx and log it.
     WebhookMalformedBody,
     /// The webhook body was larger than [`Error::max_body_bytes`]. Answer 413 and log it.
     WebhookBodyTooLarge,
@@ -187,19 +194,21 @@ impl Error {
         unimplemented!()
     }
 
-    /// Returns the last response's `Retry-After` as a wait from when it arrived.
+    /// Returns the last response's `Retry-After` as a wait from when it arrived, clamped to 0 to 365
+    /// days; `None` when it had none or it was unparsable.
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
         unimplemented!()
     }
 
-    /// Returns the last response's rate limit, when it had every `X-RateLimit-*` header.
+    /// Returns the last response's rate limit, when every `X-RateLimit-*` header was sent once and
+    /// usable.
     #[must_use]
     pub fn rate_limit(&self) -> Option<&RateLimit> {
         unimplemented!()
     }
 
-    /// Returns the last response's `X-AlsoAsked-Credits`.
+    /// Returns the last response's `X-AlsoAsked-Credits`, when it was sent once and usable.
     #[must_use]
     pub fn credits(&self) -> Option<i64> {
         unimplemented!()

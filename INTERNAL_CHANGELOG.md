@@ -21,6 +21,16 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Changed
 
+- The conformance submodule moves from contract-v1.1.18 to the contract-v1.3.0 tag. The names check, the README
+  check and the snippet check pass unchanged; the doc comments state the contract's new rules: the base URLs and
+  option values `ClientBuilder::build` refuses (a zero `request_timeout`, a `user_agent_suffix` that isn't printable
+  ASCII), API keys with a character outside printable ASCII, identical terms refused with a 422 (the
+  `perform_search`, `start_search` and `queries` comments said the server merges them), the classes a `deadline` or
+  `wait_timeout` ends a call with and the first `GET` of `wait_for_search`, which `wait_timeout` doesn't cap, any 429
+  being `RateLimit`, the `Retry-After` clamp, the timestamp, `replayed` and repeated-header rules, the BOM and `id`
+  cases of `UnexpectedResponse` and `WebhookMalformedBody`, and the webhook check order and signing-key rule. The
+  `Client` comment and the README say to bound a call without a `deadline` option with `tokio::time::timeout`.
+- The `configuration` example says why it turns retries off, as `snippets.py check` asks since contract v1.1.19.
 - The README follows the new template of the conformance contract (v1.1.18): eleven short sections
   led by tasks, in the order and the wording of the other SDKs' READMEs. The Cargo features, the large-body figures,
   the blocking times, the network notes, the webhook delivery facts and the retry and queue-job notes leave it for the

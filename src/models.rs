@@ -11,6 +11,10 @@ use crate::{
 
 /// A search with its queries and results, as `get_search`, `perform_search`, `start_search` and
 /// `wait_for_search` return it and as a webhook event carries it.
+///
+/// A timestamp decodes only from an RFC 3339 date-time with `Z` or an offset, any fraction
+/// truncated; any other form counts as missing: `None`, or the Unix epoch where the field isn't an
+/// `Option`.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct Search {
@@ -36,8 +40,10 @@ pub struct Search {
     pub updated_at: Timestamp,
     /// When the stored results were fetched, for a cached search.
     pub cached_at: Option<Timestamp>,
-    /// One query per unique term after the server's trimming; match them to terms by `Query::term`,
-    /// not by position. Empty while the search runs and on a deleted search.
+    /// One query per unique term after the server's trimming, which merges terms that become equal;
+    /// match them to terms by `Query::term`, not by position. Empty while the search runs and on a
+    /// deleted search. Identical terms are refused instead, with
+    /// [`ErrorKind::Validation`](crate::ErrorKind::Validation).
     pub queries: Vec<Query>,
     /// The metadata of the response this search came from; `None` on a search parsed from a webhook
     /// event.
@@ -46,7 +52,8 @@ pub struct Search {
 
 impl Search {
     /// Returns whether the search has finished: its status is `success`, `no_results` or `error`,
-    /// or a status this SDK version doesn't know arrived with its queries.
+    /// or a status this SDK version doesn't know arrived with its queries. `queueing`, `pending`,
+    /// `running` and `fetching` are never complete, even with queries.
     #[must_use]
     pub fn is_complete(&self) -> bool {
         unimplemented!()
@@ -125,7 +132,8 @@ pub struct Query {
     /// The term as the server stored it: whitespace and invisible characters at either end are
     /// removed.
     pub term: String,
-    /// The query status, kept as the server sent it. With `results`, the only signal of why
+    /// The query status, kept as the server sent it; empty when the server sent none, as a v1
+    /// webhook body does for a query without results. With `results`, the only signal of why
     /// `results` is empty.
     pub status: QueryStatus,
     /// Whether the server fell back to another language for this term.
@@ -286,7 +294,8 @@ pub struct FieldError {
     pub message: String,
 }
 
-/// The metadata of the response a value came from.
+/// The metadata of the response a value came from. A header that is missing, sent more than once
+/// or unusable counts as absent.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct ResponseMeta {
@@ -301,6 +310,7 @@ pub struct ResponseMeta {
     /// The idempotency key the search was sent with.
     pub idempotency_key: Option<IdempotencyKey>,
     /// Whether the server returned an existing search for the idempotency key instead of creating
-    /// one.
+    /// one: the `Idempotent-Replayed` header, trimmed, is `true` in any case. False for any other
+    /// value and on calls that sent no `POST /search`.
     pub replayed: bool,
 }

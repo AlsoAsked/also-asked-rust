@@ -69,7 +69,13 @@ macro_rules! search_inputs {
             }
 
             /// Bounds the whole call, including retries, sleeps and body reads. The error then
-            /// still carries the idempotency key, which dropping the future would lose.
+            /// still carries the idempotency key, which dropping the future would lose: it is
+            /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown) after an
+            /// ambiguous attempt, the 429's [`ErrorKind::RateLimit`](crate::ErrorKind::RateLimit)
+            /// when the deadline ends a 429 sleep,
+            /// [`ErrorKind::SearchWaitTimeout`](crate::ErrorKind::SearchWaitTimeout) once
+            /// `perform_search` knows the search ID, and
+            /// [`ErrorKind::ApiTimeout`](crate::ErrorKind::ApiTimeout) otherwise.
             pub fn deadline(mut self, deadline: Instant) -> Self {
                 self.deadline = Some(deadline);
                 self
@@ -100,8 +106,10 @@ impl PerformSearchRequest {
         }
     }
 
-    /// Bounds the wait for the search to complete, from the start of the call. Defaults to 20
-    /// minutes.
+    /// Bounds the wait for the search to complete, from the start of the call, including reading
+    /// the final body. Defaults to 20 minutes. Once the search ID is known, a wait that runs out
+    /// fails with [`ErrorKind::SearchWaitTimeout`](crate::ErrorKind::SearchWaitTimeout); before
+    /// that, with the classes of [`PerformSearchRequest::deadline`].
     pub fn wait_timeout(mut self, wait_timeout: Duration) -> Self {
         self.wait_timeout = Some(wait_timeout);
         self
@@ -200,13 +208,17 @@ impl WaitForSearchRequest {
         }
     }
 
-    /// Bounds the wait, from the start of the call. Defaults to 20 minutes.
+    /// Bounds the wait, from the start of the call, then fails with
+    /// [`ErrorKind::SearchWaitTimeout`](crate::ErrorKind::SearchWaitTimeout). Defaults to 20
+    /// minutes. It doesn't cap the first `GET`, so zero is valid: the call reads the search once
+    /// and returns it if it is complete, or fails at once.
     pub fn wait_timeout(mut self, wait_timeout: Duration) -> Self {
         self.wait_timeout = Some(wait_timeout);
         self
     }
 
-    /// Bounds the whole call, including polls, sleeps and body reads.
+    /// Bounds the whole call, including polls, sleeps and body reads, then fails with
+    /// [`ErrorKind::SearchWaitTimeout`](crate::ErrorKind::SearchWaitTimeout).
     pub fn deadline(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
         self

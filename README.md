@@ -339,6 +339,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("ALSOASKED_API_KEY")?;
     let client = Client::builder(&api_key)
         .environment(Environment::SANDBOX)
+        // Production: leave max_retries at its default. 0 turns the client's retries off, so CI
+        // sees errors at once.
         .max_retries(0)
         .build()?;
     println!("Credits: {}", client.get_account().await?.credits);
@@ -357,8 +359,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
 
 `perform_search()`, `start_search()` and `wait_for_search()` also take `.deadline()`, a `std::time::Instant` that
-bounds the whole call, retries included. `perform_search()` and `wait_for_search()` take `.wait_timeout()`, 20 minutes
-by default.
+bounds the whole call, retries included; bound any other call with `tokio::time::timeout`. `perform_search()` and
+`wait_for_search()` take `.wait_timeout()`, 20 minutes by default.
 
 ## Testing
 

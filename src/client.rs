@@ -11,7 +11,9 @@ use crate::{
 /// The AlsoAsked API client. Cheap to clone and safe to share across tasks; dropping it closes what
 /// it opened.
 ///
-/// Every method needs a Tokio runtime with the time driver.
+/// Every method needs a Tokio runtime with the time driver. The request builders take a
+/// `deadline`; bound any other call with a timeout such as `tokio::time::timeout`, which drops the
+/// future and so cancels the call.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<Inner>,
@@ -28,14 +30,15 @@ impl Client {
     /// # Errors
     ///
     /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for an empty key, a key with
-    /// whitespace or control characters, or an unknown prefix. The message never contains the key.
+    /// whitespace, control characters or any character outside printable ASCII, or an unknown
+    /// prefix. The message never contains the key.
     pub fn new(api_key: &str) -> Result<Self, Error> {
         let _ = api_key;
         unimplemented!()
     }
 
     /// Creates a client from `ALSOASKED_API_KEY`, and `ALSOASKED_BASE_URL` when it is set and not
-    /// empty.
+    /// empty. Neither is trimmed: the base URL rules of [`ClientBuilder::base_url`] apply.
     ///
     /// # Errors
     ///
@@ -133,7 +136,9 @@ impl Client {
     ///
     /// Costs one credit per unique term without stored results at depth 1 or 2, and four at depth
     /// 3; `fresh` charges every term. On the sandbox every term costs sandbox credits whatever
-    /// `fresh` is. Terms that are equal after the server's trimming count once.
+    /// `fresh` is. Terms that become equal only after the server's trimming count once; identical
+    /// terms are sent as given and refused with
+    /// [`ErrorKind::Validation`](crate::ErrorKind::Validation).
     ///
     /// Unlike the API's operation of the same name, this waits: one term is sent synchronously (the
     /// server waits up to 90 seconds), more terms asynchronously and then polled. Typically 15 to
@@ -160,7 +165,9 @@ impl Client {
     ///
     /// Costs one credit per unique term without stored results at depth 1 or 2, and four at depth
     /// 3; `fresh` charges every term. On the sandbox every term costs sandbox credits whatever
-    /// `fresh` is. Terms that are equal after the server's trimming count once.
+    /// `fresh` is. Terms that become equal only after the server's trimming count once; identical
+    /// terms are sent as given and refused with
+    /// [`ErrorKind::Validation`](crate::ErrorKind::Validation).
     ///
     /// If the call fails with
     /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown), the search may
@@ -178,7 +185,8 @@ impl Client {
     /// Waits for an existing search to complete, polling it.
     ///
     /// Polls 5, 15, 35 and 75 seconds after the call starts, then every 60 seconds, until the
-    /// search is complete, deleted or `wait_timeout` (20 minutes) passes.
+    /// search is complete, deleted or `wait_timeout` (20 minutes) passes. The first `GET` is always
+    /// sent and read, even with a `wait_timeout` of zero.
     pub fn wait_for_search(&self, search_id: &str) -> WaitForSearchRequest {
         WaitForSearchRequest::new(self.clone(), search_id.to_owned())
     }
@@ -234,14 +242,22 @@ impl ClientBuilder {
 
     /// Sets the base URL: the origin plus the version path, such as `http://127.0.0.1:8080/v1.1`
     /// for a mock server. Turns off the environment inference and the prefix check. `https` is
-    /// required, except to a loopback host.
+    /// required, except to a loopback host as written: `localhost`, a four-part `127.x.y.z` or
+    /// `[::1]`.
+    ///
+    /// The URL is never trimmed. After one trailing slash is removed, [`ClientBuilder::build`]
+    /// fails with [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for a base URL with
+    /// leading or trailing whitespace, an empty path, a last path segment of `v1` (use `/v1.1`), an
+    /// empty path segment, userinfo, a query or a fragment (even an empty one), an empty or
+    /// non-ASCII host, or a port outside 1 to 65535.
     pub fn base_url(mut self, base_url: &str) -> Self {
         self.base_url = Some(base_url.to_owned());
         self
     }
 
     /// Sets the time limit of each attempt, up to the response headers. Defaults to 130 seconds for
-    /// a synchronous `POST /search` and 30 seconds for everything else.
+    /// a synchronous `POST /search` and 30 seconds for everything else. Zero is a configuration
+    /// error from [`ClientBuilder::build`].
     pub fn request_timeout(mut self, request_timeout: Duration) -> Self {
         self.request_timeout = Some(request_timeout);
         self
@@ -267,7 +283,9 @@ impl ClientBuilder {
         self
     }
 
-    /// Appends text to the `User-Agent`, after a space.
+    /// Appends text to the `User-Agent`, after a space. It must be printable ASCII: a control
+    /// character (CR and LF included) or a non-ASCII character would split or corrupt the header,
+    /// so [`ClientBuilder::build`] fails with a configuration error.
     pub fn user_agent_suffix(mut self, user_agent_suffix: &str) -> Self {
         self.user_agent_suffix = Some(user_agent_suffix.to_owned());
         self
@@ -277,8 +295,9 @@ impl ClientBuilder {
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for an invalid key, base URL
-    /// or environment, or when the `rustls` feature is off and no transport was set.
+    /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for an invalid key, base URL,
+    /// environment, zero `request_timeout` or `user_agent_suffix`, or when the `rustls` feature is
+    /// off and no transport was set.
     pub fn build(self) -> Result<Client, Error> {
         unimplemented!()
     }
