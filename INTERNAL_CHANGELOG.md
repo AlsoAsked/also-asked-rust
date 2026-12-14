@@ -21,6 +21,18 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Changed
 
+- The conformance submodule moves from contract-v1.3.2 to the contract-v1.6.0 tag, and the doc comments and the README
+  state its new rules. The names check, the README check, the snippet check, the shared-block sync and the release
+  template check pass unchanged: the SDK has no `release.yml` yet, so the shared `finish-notes` `GO_SUM` and
+  `install-gh` changes of v1.3.4 and v1.4.0 (`install-gh` is for the tag-is-publish SDKs, Go and PHP) need no block
+  here. The rules: `start_search` has no wait bound of its own (v1.3.3); a poll's 429 without a usable `Retry-After`
+  backs off by the 429s that poll has had in a row and doesn't count against `max_retries` (v1.5.0); an error
+  `perform_search` raises once the search ID is known is never retryable and its message adds the "Search {id} was
+  created" sentence, while `wait_for_search` keeps the kind's own value (v1.6.0); a base URL with an empty port is
+  refused (v1.6.0). The stub's bodies still panic and the repo has no conformance runner, so none of the new or
+  changed scenarios (`lifecycle/start-search-has-no-wait-bound`, `requests/empty-idempotency-key`,
+  `rate-limits/poll-429-backoff-grows`, `lifecycle/perform-search-poll-error-is-not-retryable`, the two
+  `requests/base-url-refused` empty-port cases) can run yet; the implementation prompt has to follow them.
 - `testing::SAMPLE_WEBHOOK_BODY` holds the contract's sample body, exactly the bytes of the conformance suite's
   `full-success-depth-3-v1.1.json` (contract v1.3.0, `helpers/sample-webhook-body`), in place of an empty string, and
   its doc comment says it is a live search. A test compares it with the suite's file byte for byte.

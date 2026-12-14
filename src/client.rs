@@ -152,6 +152,10 @@ impl Client {
     /// with the same terms in the same order, the same inputs and `.idempotency_key(key)` with the
     /// error's key, within 24 hours of the first attempt. Dropping the future neither stops nor
     /// refunds the search.
+    ///
+    /// Once the search exists, any error from a failed poll has [`Error::is_retryable`] false, and
+    /// its message tells you to call [`Client::wait_for_search`] with [`Error::search_id`] and not
+    /// to perform the search again.
     pub fn perform_search<I, T>(&self, terms: I) -> PerformSearchRequest
     where
         I: IntoIterator<Item = T>,
@@ -174,6 +178,10 @@ impl Client {
     /// have been created and charged: to get it without paying twice, call `start_search` again
     /// with the same terms in the same order, the same inputs and the error's idempotency key,
     /// within 24 hours.
+    ///
+    /// Nothing bounds the wait of this call but its own retries: a 429's `Retry-After` is slept up
+    /// to `max_retry_wait` and a 409 within the idempotency conflict budget, never by
+    /// `wait_timeout`.
     pub fn start_search<I, T>(&self, terms: I) -> StartSearchRequest
     where
         I: IntoIterator<Item = T>,
@@ -249,7 +257,8 @@ impl ClientBuilder {
     /// fails with [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for a base URL with
     /// leading or trailing whitespace, an empty path, a last path segment of `v1` (use `/v1.1`), an
     /// empty path segment, userinfo, a query or a fragment (even an empty one), an empty or
-    /// non-ASCII host, or a port outside 1 to 65535.
+    /// non-ASCII host, or a port outside 1 to 65535 or an empty one (`https://host:/v1.1`), which
+    /// is refused and not read as the scheme's default port.
     pub fn base_url(mut self, base_url: &str) -> Self {
         self.base_url = Some(base_url.to_owned());
         self
@@ -264,14 +273,16 @@ impl ClientBuilder {
     }
 
     /// Sets how many times a request is retried after no response, a 5xx or a 429. Defaults to 2; 0
-    /// turns retries off.
+    /// turns retries off. The 429s of a poll inside `perform_search` or `wait_for_search` don't
+    /// count: they back off, growing with each 429 in a row, until `wait_timeout` ends the wait.
     pub fn max_retries(mut self, max_retries: u32) -> Self {
         self.max_retries = Some(max_retries);
         self
     }
 
     /// Sets the longest 429 `Retry-After` slept before a retry. Defaults to 60 seconds; zero raises
-    /// at once.
+    /// at once. The polls of `perform_search` and `wait_for_search` aren't bounded by it, only by
+    /// `wait_timeout`.
     pub fn max_retry_wait(mut self, max_retry_wait: Duration) -> Self {
         self.max_retry_wait = Some(max_retry_wait);
         self

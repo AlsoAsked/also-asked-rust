@@ -289,7 +289,8 @@ arm for every kind.
 
 The SDK already retries connection failures, 5xx responses and short rate-limit waits, twice by default. The rate limit
 is 200 requests per rolling 5 minutes, per API key and per IP address. Every error has `is_retryable()` and, for
-support, `request_id()`.
+support, `request_id()`. An error from `perform_search()` after the search exists, such as a failed poll, is never
+retryable: its message says to call `wait_for_search()` with `error.search_id()` and not to perform the search again.
 
 ## Retrying without paying twice
 

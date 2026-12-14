@@ -141,6 +141,13 @@ impl Error {
 
     /// Returns whether sending this exact call again is safe. Always false for
     /// [`ErrorKind::SearchOutcomeUnknown`]: resend with its idempotency key instead.
+    ///
+    /// Also false, whatever the kind, for an error `perform_search` raises once the search exists
+    /// (a poll failed after the `POST`'s 2xx; [`Error::search_id`] has the ID), because calling it
+    /// again would create and charge a second search. Its message says so, after the kind's own
+    /// text: `Search {id} was created. To keep waiting for it, call wait_for_search("{id}"); don't
+    /// perform it again.` Call [`Client::wait_for_search`](crate::Client::wait_for_search) instead:
+    /// its errors, and those of every other call, keep the kind's own value.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         unimplemented!()
