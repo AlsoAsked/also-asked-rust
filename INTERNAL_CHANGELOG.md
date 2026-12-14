@@ -21,6 +21,13 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Changed
 
+- The conformance submodule moves from contract-v1.6.0 to the contract-v1.7.0 tag. The checks pass unchanged. The doc
+  comments of `Error::is_retryable` and `Client::perform_search` and the README say that a typed `not_found` from a
+  poll of `perform_search` gets no "Search {id} was created" sentence, because the search is gone, and stays not
+  retryable. The other two v1.7.0 corrections need nothing: `suffix.notSent` is for a call with a deadline option and
+  Rust's `get_account` has none, and `Unwrap` is Go's. The stub still has no runner, so the changed scenarios
+  (`lifecycle/poll-fails-after-retried-post`, `faults/failures-on-perform-search-poll#typed-404`) can't run yet.
+
 - The conformance submodule moves from contract-v1.3.2 to the contract-v1.6.0 tag, and the doc comments and the README
   state its new rules. The names check, the README check, the snippet check, the shared-block sync and the release
   template check pass unchanged: the SDK has no `release.yml` yet, so the shared `finish-notes` `GO_SUM` and

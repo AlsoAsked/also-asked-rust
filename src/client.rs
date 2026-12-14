@@ -155,7 +155,8 @@ impl Client {
     ///
     /// Once the search exists, any error from a failed poll has [`Error::is_retryable`] false, and
     /// its message tells you to call [`Client::wait_for_search`] with [`Error::search_id`] and not
-    /// to perform the search again.
+    /// to perform the search again. A typed `not_found` ([`ErrorKind::NotFound`](crate::ErrorKind::NotFound))
+    /// has no such sentence, because the search is gone, and its [`Error::is_retryable`] stays false.
     pub fn perform_search<I, T>(&self, terms: I) -> PerformSearchRequest
     where
         I: IntoIterator<Item = T>,

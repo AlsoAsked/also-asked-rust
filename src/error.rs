@@ -148,6 +148,10 @@ impl Error {
     /// text: `Search {id} was created. To keep waiting for it, call wait_for_search("{id}"); don't
     /// perform it again.` Call [`Client::wait_for_search`](crate::Client::wait_for_search) instead:
     /// its errors, and those of every other call, keep the kind's own value.
+    ///
+    /// A typed `not_found` ([`ErrorKind::NotFound`]) from a poll of `perform_search` gets no such
+    /// sentence, because the search is gone from the history and waiting for it would fail again;
+    /// it is still false.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         unimplemented!()
