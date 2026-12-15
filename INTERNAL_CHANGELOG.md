@@ -8,6 +8,8 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Added
 
+- The conformance submodule moves to `contract-v1.10.0`; the README states the Rust network defaults
+  for the reqwest transport.
 - A signature-only stub of the v1 surface: `Client`, `ClientBuilder`, the builders for `perform_search`,
   `start_search` and `wait_for_search`, awaited through `IntoFuture`, `SearchPager`, the models, `Error` with `ErrorKind`, the `Transport` trait, `verify_webhook` and
   `alsoasked::testing`. Every body panics with "not implemented". The `.crate` holds only `src/`, the README,

@@ -360,6 +360,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
 
+Proxy and CA trust come from the built-in reqwest transport's defaults: its `system-proxy` feature reads the
+environment's `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` settings, and certificates come from the platform trust
+store. The SDK configures neither; pass your own `Transport` to change them. SOCKS proxy URLs are not supported.
+The conformance proxy wire case records whether the stack used `HTTPS_PROXY`; it is not a requirement.
+
 `perform_search()`, `start_search()` and `wait_for_search()` also take `.deadline()`, a `std::time::Instant` that
 bounds the whole call, retries included; bound any other call with `tokio::time::timeout`. `perform_search()` and
 `wait_for_search()` take `.wait_timeout()`, 20 minutes by default.
