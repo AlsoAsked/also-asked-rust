@@ -195,7 +195,9 @@ impl Client {
     ///
     /// Polls 5, 15, 35 and 75 seconds after the call starts, then every 60 seconds, until the
     /// search is complete, deleted or `wait_timeout` (20 minutes) passes. The first `GET` is always
-    /// sent and read, even with a `wait_timeout` of zero.
+    /// sent and read, even with a `wait_timeout` of zero, unless the deadline has already passed;
+    /// then no request is sent and the `SearchWaitTimeout` message ends `No request was sent, GET
+    /// /search/{id}.`.
     pub fn wait_for_search(&self, search_id: &str) -> WaitForSearchRequest {
         WaitForSearchRequest::new(self.clone(), search_id.to_owned())
     }

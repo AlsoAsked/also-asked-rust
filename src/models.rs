@@ -13,8 +13,8 @@ use crate::{
 /// `wait_for_search` return it and as a webhook event carries it.
 ///
 /// A timestamp decodes only from an RFC 3339 date-time with `Z` or an offset, any fraction
-/// truncated; any other form counts as missing: `None`, or the Unix epoch where the field isn't an
-/// `Option`.
+/// truncated, and its offset conversion must stay in years 0001 through 9999; any other form counts
+/// as missing: `None`, or the Unix epoch where the field isn't an `Option`.
 #[non_exhaustive]
 #[derive(Clone, Debug)]
 pub struct Search {

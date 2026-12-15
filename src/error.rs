@@ -237,7 +237,8 @@ impl Error {
         unimplemented!()
     }
 
-    /// Returns the first 500 characters of an untyped or unexpected response's body.
+    /// Returns the first 500 characters of an untyped or unexpected response's body, with a leading
+    /// UTF-8 byte order mark kept.
     #[must_use]
     pub fn body_excerpt(&self) -> Option<&str> {
         unimplemented!()

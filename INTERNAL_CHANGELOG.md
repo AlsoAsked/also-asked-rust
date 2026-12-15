@@ -21,6 +21,15 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Changed
 
+- The conformance submodule moves from contract-v1.7.0 to the contract-v1.9.0 tag. The checks pass
+  unchanged: the Go-only `APIError.Unwrap` name and the new error scenarios need no public surface
+  here, and the stub still has no conformance runner. The doc comments state the new rules: only a
+  5xx (500 through 599) status is a server error, a leading UTF-8 byte order mark stays in
+  `Error::body_excerpt`, an offset conversion outside years 0001 through 9999 counts as a missing
+  timestamp, a typed 409 conflict sleep that returns late stops before another POST and keeps the
+  409 message when the last response was that typed 409, and `wait_for_search` with a deadline
+  already passed before its first `GET` sends nothing and ends its `SearchWaitTimeout` message with
+  `suffix.notSent`.
 - The conformance submodule moves from contract-v1.6.0 to the contract-v1.7.0 tag. The checks pass unchanged. The doc
   comments of `Error::is_retryable` and `Client::perform_search` and the README say that a typed `not_found` from a
   poll of `perform_search` gets no "Search {id} was created" sentence, because the search is gone, and stays not
