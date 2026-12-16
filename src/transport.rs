@@ -2,6 +2,8 @@
 
 use core::{fmt, pin::Pin, time::Duration};
 use std::error::Error as StdError;
+#[cfg(feature = "rustls")]
+use std::io::Read as _;
 
 use bytes::Bytes;
 
@@ -31,4 +33,244 @@ pub trait Transport: Send + Sync + fmt::Debug + 'static {
                 + '_,
         >,
     >;
+}
+
+/// A response whose headers arrived but whose body couldn't be read whole.
+///
+/// Built-in and test transports return this as a transport error so the SDK can keep the
+/// response's status, headers and metadata.
+pub(crate) struct PartialFailure {
+    pub status: u16,
+    pub headers: http::HeaderMap,
+    pub timed_out: bool,
+    pub cause: Box<dyn StdError + Send + Sync>,
+}
+
+impl fmt::Debug for PartialFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PartialFailure")
+            .field("status", &self.status)
+            .field("timed_out", &self.timed_out)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for PartialFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.cause, f)
+    }
+}
+
+impl StdError for PartialFailure {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(self.cause.as_ref())
+    }
+}
+
+/// Decodes gzip members in sequence: concatenated members decode as one body, trailing bytes that
+/// don't start another member are ignored, and a corrupt or truncated member is an error.
+#[cfg(feature = "rustls")]
+pub(crate) fn decode_gzip(raw: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    let mut output = Vec::new();
+    let mut remaining = raw;
+    while !remaining.is_empty() {
+        if !remaining.starts_with(&[0x1f, 0x8b]) {
+            break;
+        }
+        let before = remaining.len();
+        let mut decoder = flate2::bufread::GzDecoder::new(remaining);
+        decoder.read_to_end(&mut output)?;
+        let after = decoder.into_inner();
+        if after.len() >= before {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "gzip decoder made no progress",
+            ));
+        }
+        remaining = after;
+    }
+    Ok(output)
+}
+
+#[cfg(feature = "rustls")]
+fn boxed_error<E: StdError + Send + Sync + 'static>(error: E) -> Box<dyn StdError + Send + Sync> {
+    Box::new(error)
+}
+
+/// Whether a transport error is the timeout of this attempt.
+pub(crate) fn is_timeout(error: &(dyn StdError + 'static)) -> bool {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(error) = current {
+        if let Some(io) = error.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::TimedOut
+        {
+            return true;
+        }
+        current = error.source();
+    }
+    false
+}
+
+/// The built-in transport: reqwest with rustls, HTTP/2, the system proxy and gzip.
+#[cfg(feature = "rustls")]
+#[derive(Clone, Debug)]
+pub(crate) struct ReqwestTransport {
+    client: reqwest::Client,
+    body_inactivity_limit: Duration,
+}
+
+#[cfg(feature = "rustls")]
+impl ReqwestTransport {
+    /// Builds the transport. A client build failure is a configuration error.
+    pub(crate) fn new(body_inactivity_limit: Duration) -> Result<Self, crate::Error> {
+        Self::with_proxy(body_inactivity_limit, None)
+    }
+
+    /// Builds the transport, optionally with an explicit proxy for the proxy wire case.
+    pub(crate) fn with_proxy(
+        body_inactivity_limit: Duration,
+        proxy_url: Option<&str>,
+    ) -> Result<Self, crate::Error> {
+        // reqwest's gzip layer stops after the first gzip member; the transport decodes gzip
+        // itself so concatenated members and trailing bytes follow the contract.
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_gzip();
+        if let Some(proxy_url) = proxy_url {
+            let proxy = reqwest::Proxy::all(proxy_url).map_err(|error| {
+                crate::Error::configuration(format!("Could not configure the proxy: {error}"))
+            })?;
+            builder = builder.proxy(proxy);
+        }
+        let client = builder.build().map_err(|error| {
+            crate::Error::configuration(format!("Could not create the HTTP client: {error}"))
+        })?;
+        Ok(Self {
+            client,
+            body_inactivity_limit,
+        })
+    }
+}
+
+#[cfg(feature = "rustls")]
+impl Transport for ReqwestTransport {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the built-in transport sends one request, enforces both timeouts and decodes gzip"
+    )]
+    fn send(
+        &self,
+        request: http::Request<Bytes>,
+        timeout: Duration,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<http::Response<Bytes>, Box<dyn StdError + Send + Sync>>>
+                + Send
+                + '_,
+        >,
+    > {
+        let client = self.client.clone();
+        let body_inactivity_limit = self.body_inactivity_limit;
+        Box::pin(async move {
+            let (parts, body) = request.into_parts();
+            let url = reqwest::Url::parse(&parts.uri.to_string()).map_err(|error| {
+                boxed_error(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    error.to_string(),
+                ))
+            })?;
+            let mut headers = parts.headers;
+            if !headers.contains_key(http::header::ACCEPT_ENCODING)
+                && let Ok(value) = http::HeaderValue::from_str("gzip")
+            {
+                headers.insert(http::header::ACCEPT_ENCODING, value);
+            }
+            let mut reqwest_request = reqwest::Request::new(parts.method, url);
+            *reqwest_request.headers_mut() = headers;
+            *reqwest_request.body_mut() = Some(reqwest::Body::from(body));
+            let response =
+                match tokio::time::timeout(timeout, client.execute(reqwest_request)).await {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => {
+                        let kind = if error.is_timeout() {
+                            std::io::ErrorKind::TimedOut
+                        } else {
+                            std::io::ErrorKind::Other
+                        };
+                        return Err(boxed_error(std::io::Error::new(kind, error)));
+                    }
+                    Err(_) => {
+                        return Err(boxed_error(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "The request timed out.",
+                        )));
+                    }
+                };
+            let status = response.status();
+            let mut headers = response.headers().clone();
+            if status == reqwest::StatusCode::NO_CONTENT
+                || status == reqwest::StatusCode::NOT_MODIFIED
+            {
+                let mut out = http::Response::new(Bytes::new());
+                *out.status_mut() = status;
+                *out.headers_mut() = headers;
+                return Ok(out);
+            }
+            let mut response = response;
+            let mut body = Vec::new();
+            loop {
+                match tokio::time::timeout(body_inactivity_limit, response.chunk()).await {
+                    Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
+                    Ok(Ok(None)) => break,
+                    Ok(Err(error)) => {
+                        let timed_out = error.is_timeout();
+                        return Err(boxed_error(PartialFailure {
+                            status: status.as_u16(),
+                            headers,
+                            timed_out,
+                            cause: Box::new(error),
+                        }));
+                    }
+                    Err(_) => {
+                        return Err(boxed_error(PartialFailure {
+                            status: status.as_u16(),
+                            headers,
+                            timed_out: true,
+                            cause: Box::new(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "The response body timed out.",
+                            )),
+                        }));
+                    }
+                }
+            }
+            if !body.is_empty()
+                && headers.get_all("Content-Encoding").iter().count() == 1
+                && headers
+                    .get("Content-Encoding")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("gzip"))
+            {
+                match decode_gzip(&body) {
+                    Ok(decoded) => {
+                        body = decoded;
+                        headers.remove("Content-Encoding");
+                        headers.remove(http::header::CONTENT_LENGTH);
+                    }
+                    Err(error) => {
+                        return Err(boxed_error(PartialFailure {
+                            status: status.as_u16(),
+                            headers,
+                            timed_out: false,
+                            cause: Box::new(error),
+                        }));
+                    }
+                }
+            }
+            let mut out = http::Response::new(Bytes::from(body));
+            *out.status_mut() = status;
+            *out.headers_mut() = headers;
+            Ok(out)
+        })
+    }
 }

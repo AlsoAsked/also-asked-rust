@@ -16,6 +16,14 @@ pub fn sign_webhook_for_testing(
     signing_key: &str,
     timestamp: Timestamp,
 ) -> http::HeaderMap {
-    let _ = (raw_body, signing_key, timestamp);
-    unimplemented!()
+    let timestamp_text = timestamp.as_second().to_string();
+    let signature = crate::webhook::signature_hex(raw_body, signing_key, &timestamp_text);
+    let mut headers = http::HeaderMap::new();
+    if let Ok(value) = http::HeaderValue::from_str(&timestamp_text) {
+        headers.insert("X-AlsoAsked-Timestamp", value);
+    }
+    if let Ok(value) = http::HeaderValue::from_str(&signature) {
+        headers.insert("X-AlsoAsked-Signature", value);
+    }
+    headers
 }

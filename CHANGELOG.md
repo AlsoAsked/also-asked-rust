@@ -8,4 +8,4 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 
 ### Added
 
-- Initial release.
+- Initial release: search operations and wait helpers, idempotency keys, retries, webhook verification and typed models.

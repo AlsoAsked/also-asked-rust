@@ -97,10 +97,11 @@ pub struct PerformSearchRequest {
 
 impl PerformSearchRequest {
     pub(crate) fn new(client: Client, terms: Vec<String>) -> Self {
+        let key = (client.inner.seams.key)();
         Self {
             client,
             inputs: SearchInputs::from_terms(terms),
-            key: IdempotencyKey::generate(),
+            key,
             wait_timeout: None,
             deadline: None,
         }
@@ -126,7 +127,16 @@ impl IntoFuture for PerformSearchRequest {
     ///
     /// Outside a Tokio runtime, or in one without the time driver.
     fn into_future(self) -> Self::IntoFuture {
-        unimplemented!()
+        let Self {
+            client,
+            inputs,
+            key,
+            wait_timeout,
+            deadline,
+        } = self;
+        Box::pin(async move {
+            crate::search::perform_search(&client.inner, inputs, key, wait_timeout, deadline).await
+        })
     }
 }
 
@@ -154,10 +164,11 @@ pub struct StartSearchRequest {
 
 impl StartSearchRequest {
     pub(crate) fn new(client: Client, terms: Vec<String>) -> Self {
+        let key = (client.inner.seams.key)();
         Self {
             client,
             inputs: SearchInputs::from_terms(terms),
-            key: IdempotencyKey::generate(),
+            key,
             deadline: None,
         }
     }
@@ -173,7 +184,15 @@ impl IntoFuture for StartSearchRequest {
     ///
     /// Outside a Tokio runtime, or in one without the time driver.
     fn into_future(self) -> Self::IntoFuture {
-        unimplemented!()
+        let Self {
+            client,
+            inputs,
+            key,
+            deadline,
+        } = self;
+        Box::pin(
+            async move { crate::search::start_search(&client.inner, inputs, key, deadline).await },
+        )
     }
 }
 
@@ -233,7 +252,15 @@ impl IntoFuture for WaitForSearchRequest {
     ///
     /// Outside a Tokio runtime, or in one without the time driver.
     fn into_future(self) -> Self::IntoFuture {
-        unimplemented!()
+        let Self {
+            client,
+            search_id,
+            wait_timeout,
+            deadline,
+        } = self;
+        Box::pin(async move {
+            crate::search::wait_for_search(&client.inner, &search_id, wait_timeout, deadline).await
+        })
     }
 }
 

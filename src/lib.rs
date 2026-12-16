@@ -4,9 +4,6 @@
 //!
 //! Create a [`Client`] with [`Client::from_env`], which reads `ALSOASKED_API_KEY`, then call its
 //! methods inside a Tokio runtime. Every error is an [`Error`]; branch on [`Error::kind`].
-//!
-//! This is a signature-only stub (pre-release; names may change before 1.0.0): every function
-//! panics with "not implemented".
 #![deny(missing_docs, unreachable_pub)]
 #![deny(
     clippy::unwrap_used,
@@ -19,16 +16,31 @@
     clippy::unwrap_in_result,
     clippy::panic_in_result_fn
 )]
-#![expect(clippy::unimplemented, reason = "signature-only stub")]
 
 mod client;
+mod config;
+#[cfg(all(test, feature = "webhooks", feature = "rustls"))]
+mod conformance;
+mod decode;
+mod defaults;
+mod engine;
 mod enums;
 mod error;
+mod exchange;
+mod failures;
 mod idempotency;
+mod json;
 mod locales;
+mod messages;
 mod models;
+mod operations;
 mod pager;
+mod reply;
 mod request;
+mod retry;
+mod seams;
+mod search;
+mod time;
 mod transport;
 #[cfg(feature = "webhooks")]
 mod webhook;
@@ -53,11 +65,6 @@ pub use request::{PerformSearchRequest, StartSearchRequest, WaitForSearchRequest
 pub use transport::Transport;
 #[cfg(feature = "webhooks")]
 pub use webhook::verify_webhook;
-
-// The built-in transport and the SDK's sleeps use these; the stub's bodies don't yet.
-#[cfg(feature = "rustls")]
-use reqwest as _;
-use tokio as _;
 
 #[cfg(test)]
 mod tests {

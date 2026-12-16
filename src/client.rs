@@ -3,10 +3,20 @@
 use core::{fmt, time::Duration};
 use std::sync::Arc;
 
-use crate::{
-    Account, Environment, Error, IdempotencyKey, PerformSearchRequest, ResponseMeta, Search,
-    SearchPage, SearchPager, StartSearchRequest, Transport, WaitForSearchRequest,
-};
+use crate::config::{Config, make_config};
+use crate::operations;
+use crate::pager::SearchPager;
+use crate::request::{PerformSearchRequest, StartSearchRequest, WaitForSearchRequest};
+use crate::seams::Seams;
+use crate::transport::Transport;
+use crate::{Account, Environment, Error, IdempotencyKey, ResponseMeta, Search, SearchPage};
+
+/// The parts of a client every operation shares.
+pub(crate) struct Inner {
+    pub config: Config,
+    pub transport: Arc<dyn Transport>,
+    pub seams: Seams,
+}
 
 /// The AlsoAsked API client. Cheap to clone and safe to share across tasks; dropping it closes what
 /// it opened.
@@ -16,11 +26,7 @@ use crate::{
 /// future and so cancels the call.
 #[derive(Clone)]
 pub struct Client {
-    inner: Arc<Inner>,
-}
-
-struct Inner {
-    environment: Environment,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl Client {
@@ -33,8 +39,7 @@ impl Client {
     /// whitespace, control characters or any character outside printable ASCII, or an unknown
     /// prefix. The message never contains the key.
     pub fn new(api_key: &str) -> Result<Self, Error> {
-        let _ = api_key;
-        unimplemented!()
+        Self::builder(api_key).build()
     }
 
     /// Creates a client from `ALSOASKED_API_KEY`, and `ALSOASKED_BASE_URL` when it is set and not
@@ -45,7 +50,24 @@ impl Client {
     /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) when `ALSOASKED_API_KEY` is
     /// missing or the key or base URL is invalid.
     pub fn from_env() -> Result<Self, Error> {
-        unimplemented!()
+        Self::from_env_with_lookup(|name| std::env::var(name).ok(), None)
+    }
+
+    pub(crate) fn from_env_with_lookup<F>(lookup: F, seams: Option<Seams>) -> Result<Self, Error>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let api_key = lookup("ALSOASKED_API_KEY")
+            .ok_or_else(|| Error::configuration("ALSOASKED_API_KEY is not set."))?;
+        let base_url = lookup("ALSOASKED_BASE_URL").filter(|value| !value.is_empty());
+        let mut builder = Self::builder(&api_key);
+        if let Some(base_url) = base_url {
+            builder = builder.base_url(&base_url);
+        }
+        if let Some(seams) = seams {
+            builder = builder.with_seams(seams);
+        }
+        builder.build()
     }
 
     /// Starts a [`ClientBuilder`] for an API key, to set the client options.
@@ -59,13 +81,18 @@ impl Client {
             max_retry_wait: None,
             transport: None,
             user_agent_suffix: None,
+            seams: None,
         }
     }
 
     /// Returns the API this client calls: live or sandbox.
     #[must_use]
     pub fn environment(&self) -> Environment {
-        self.inner.environment.clone()
+        self.inner
+            .config
+            .environment
+            .clone()
+            .unwrap_or_else(|| Environment::from(""))
     }
 
     /// Gets the account the API key belongs to, with its credits.
@@ -78,7 +105,7 @@ impl Client {
     ///
     /// Outside a Tokio runtime, or in one without the time driver.
     pub async fn get_account(&self) -> Result<Account, Error> {
-        unimplemented!()
+        operations::get_account(&self.inner).await
     }
 
     /// Lists one page of the search history, newest first. Sends only what is set: the server
@@ -96,8 +123,7 @@ impl Client {
         page: Option<i64>,
         count: Option<i64>,
     ) -> Result<SearchPage, Error> {
-        let _ = (page, count);
-        unimplemented!()
+        operations::list_page(&self.inner, page, count).await
     }
 
     /// Gets a search by its ID.
@@ -112,8 +138,7 @@ impl Client {
     ///
     /// Outside a Tokio runtime, or in one without the time driver.
     pub async fn get_search(&self, search_id: &str) -> Result<Search, Error> {
-        let _ = search_id;
-        unimplemented!()
+        operations::get_search(&self.inner, search_id).await
     }
 
     /// Deletes a search from the search history and returns the response's metadata.
@@ -128,8 +153,7 @@ impl Client {
     ///
     /// Outside a Tokio runtime, or in one without the time driver.
     pub async fn delete_search(&self, search_id: &str) -> Result<ResponseMeta, Error> {
-        let _ = search_id;
-        unimplemented!()
+        operations::delete_search(&self.inner, search_id).await
     }
 
     /// Performs a search and waits until it is complete.
@@ -215,14 +239,14 @@ impl Client {
     /// [`Client::perform_search`] or [`Client::start_search`].
     #[must_use]
     pub fn new_idempotency_key(&self) -> IdempotencyKey {
-        unimplemented!()
+        (self.inner.seams.key)()
     }
 }
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
-            .field("environment", &self.inner.environment)
+            .field("environment", &self.inner.config.environment)
             .finish_non_exhaustive()
     }
 }
@@ -230,10 +254,6 @@ impl fmt::Debug for Client {
 /// Sets the client options, then [`ClientBuilder::build`] creates the [`Client`].
 #[must_use = "a builder does nothing until build() is called"]
 pub struct ClientBuilder {
-    #[expect(
-        dead_code,
-        reason = "read by build(), which the stub doesn't implement"
-    )]
     api_key: String,
     environment: Option<Environment>,
     base_url: Option<String>,
@@ -242,6 +262,7 @@ pub struct ClientBuilder {
     max_retry_wait: Option<Duration>,
     transport: Option<Arc<dyn Transport>>,
     user_agent_suffix: Option<String>,
+    seams: Option<Seams>,
 }
 
 impl ClientBuilder {
@@ -305,6 +326,11 @@ impl ClientBuilder {
         self
     }
 
+    pub(crate) fn with_seams(mut self, seams: Seams) -> Self {
+        self.seams = Some(seams);
+        self
+    }
+
     /// Creates the client.
     ///
     /// # Errors
@@ -313,7 +339,40 @@ impl ClientBuilder {
     /// environment, zero `request_timeout` or `user_agent_suffix`, or when the `rustls` feature is
     /// off and no transport was set.
     pub fn build(self) -> Result<Client, Error> {
-        unimplemented!()
+        let config = make_config(
+            &self.api_key,
+            self.environment,
+            self.base_url.as_deref(),
+            self.request_timeout,
+            self.max_retries,
+            self.max_retry_wait,
+            self.user_agent_suffix.as_deref(),
+        )?;
+        let seams = self.seams.unwrap_or_else(Seams::production);
+        let transport: Arc<dyn Transport> = match self.transport {
+            Some(transport) => transport,
+            None => {
+                #[cfg(feature = "rustls")]
+                {
+                    Arc::new(crate::transport::ReqwestTransport::new(
+                        seams.body_inactivity_limit,
+                    )?)
+                }
+                #[cfg(not(feature = "rustls"))]
+                {
+                    return Err(Error::configuration(
+                        "The built-in transport needs the `rustls` feature; pass one with http_client.",
+                    ));
+                }
+            }
+        };
+        Ok(Client {
+            inner: Arc::new(Inner {
+                config,
+                transport,
+                seams,
+            }),
+        })
     }
 }
 

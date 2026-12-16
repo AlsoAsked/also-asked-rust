@@ -8,6 +8,8 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Added
 
+- The SDK's v1 surface is implemented rather than a panic stub: the client, configuration, requests and operations, the wait helper and pager, typed models and open enums, error classification and messages, retries and deadlines, webhook verification, the built-in reqwest transport (with its own multi-member gzip decoding) and the test helpers. The in-crate conformance runner runs every scenario and webhook vector in-process and through the mock server, with the results checked against the manifest and one committed jiff timestamp-range skip. Additional tests cover internal edge branches and the production seams, and `tools/check-coverage.py` enforces the 90% overall and 100% webhook/retry/error file floors with reasoned exclusions. Feature-gated builds compile with every feature combination.
+
 - The conformance submodule moves to `contract-v1.10.1`; the README states the Rust network defaults
   for the reqwest transport.
 - A signature-only stub of the v1 surface: `Client`, `ClientBuilder`, the builders for `perform_search`,

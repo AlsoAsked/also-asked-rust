@@ -3,6 +3,7 @@
 use core::fmt;
 
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Environment, IdempotencyKey, Language, PlanType, QueryStatus, Region, SearchStatus,
@@ -16,7 +17,11 @@ use crate::{
 /// truncated, and its offset conversion must stay in years 0001 through 9999; any other form counts
 /// as missing: `None`, or the Unix epoch where the field isn't an `Option`.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "queries_present records whether the wire queries field was non-null, which the public fields can't express"
+)]
 pub struct Search {
     /// The search ID: 32 letters and digits.
     pub id: String,
@@ -47,7 +52,11 @@ pub struct Search {
     pub queries: Vec<Query>,
     /// The metadata of the response this search came from; `None` on a search parsed from a webhook
     /// event.
+    #[serde(skip)]
     pub meta: Option<ResponseMeta>,
+    /// Whether the wire `queries` was non-null, which `is_complete` needs for an unknown status.
+    #[serde(skip)]
+    pub(crate) queries_present: bool,
 }
 
 impl Search {
@@ -56,26 +65,33 @@ impl Search {
     /// `running` and `fetching` are never complete, even with queries.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        unimplemented!()
+        match self.status.as_ref().map(SearchStatus::as_str) {
+            Some("success" | "no_results" | "error") => true,
+            Some("queueing" | "pending" | "running" | "fetching") => false,
+            _ => self.queries_present,
+        }
     }
 
     /// Returns whether the search was deleted from the search history.
     #[must_use]
     pub fn is_deleted(&self) -> bool {
-        unimplemented!()
+        self.deleted
     }
 
     /// Returns every result of every query in pre-order: each question, then its child questions.
     #[must_use]
     pub fn results_depth_first(&self) -> Vec<&SearchResult> {
-        unimplemented!()
+        self.queries
+            .iter()
+            .flat_map(Query::results_depth_first)
+            .collect()
     }
 }
 
 /// A search in the search history, without its queries. The API reference calls this schema
 /// `Search`.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SearchSummary {
     /// The search ID: 32 letters and digits.
     pub id: String,
@@ -107,13 +123,13 @@ impl SearchSummary {
     /// Returns whether the search was deleted from the search history.
     #[must_use]
     pub fn is_deleted(&self) -> bool {
-        unimplemented!()
+        self.deleted
     }
 }
 
 /// One page of the search history, newest first.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SearchPage {
     /// The searches on this page.
     pub results: Vec<SearchSummary>,
@@ -122,12 +138,13 @@ pub struct SearchPage {
     /// The page number, from 1.
     pub page: i64,
     /// The response metadata; `meta.rate_limit` lets a long walk pace itself.
+    #[serde(skip)]
     pub meta: ResponseMeta,
 }
 
 /// The questions for one term.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Query {
     /// The term as the server stored it: whitespace and invisible characters at either end are
     /// removed.
@@ -148,19 +165,22 @@ impl Query {
     /// Returns whether the term was searched successfully. Its `results` can still be empty.
     #[must_use]
     pub fn is_success(&self) -> bool {
-        unimplemented!()
+        self.status == QueryStatus::SUCCESS
     }
 
     /// Returns every result in pre-order: each question, then its child questions.
     #[must_use]
     pub fn results_depth_first(&self) -> Vec<&SearchResult> {
-        unimplemented!()
+        self.results
+            .iter()
+            .flat_map(SearchResult::subtree_depth_first)
+            .collect()
     }
 }
 
 /// One question and its child questions. The API reference calls this schema `Result`.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct SearchResult {
     /// The question Google showed.
     pub question: String,
@@ -183,16 +203,34 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
-    /// Returns this result and its descendants in pre-order.
+    /// Returns this result's descendants in pre-order, without the result itself.
     #[must_use]
     pub fn results_depth_first(&self) -> Vec<&SearchResult> {
-        unimplemented!()
+        let mut results = Vec::new();
+        for child in &self.results {
+            child.push_subtree(&mut results);
+        }
+        results
+    }
+
+    /// Returns this result and its descendants in pre-order.
+    pub(crate) fn subtree_depth_first(&self) -> Vec<&SearchResult> {
+        let mut results = Vec::new();
+        self.push_subtree(&mut results);
+        results
+    }
+
+    fn push_subtree<'a>(&'a self, results: &mut Vec<&'a SearchResult>) {
+        results.push(self);
+        for child in &self.results {
+            child.push_subtree(results);
+        }
     }
 }
 
 /// The account the API key belongs to. Its `Debug` form leaves out `email` and `name`.
 #[non_exhaustive]
-#[derive(Clone)]
+#[derive(Clone, Serialize)]
 pub struct Account {
     /// The account ID.
     pub id: String,
@@ -205,14 +243,17 @@ pub struct Account {
     /// The spendable total: `plan_credits` plus `pay_as_you_go_credits`.
     pub credits: i64,
     /// The plan's credits (wire name `web_credits`).
+    #[serde(rename = "web_credits")]
     pub plan_credits: i64,
     /// The pay-as-you-go credits (wire name `api_credits`).
+    #[serde(rename = "api_credits")]
     pub pay_as_you_go_credits: i64,
     /// When the plan's credits next reset.
     pub credits_reset_at: Timestamp,
     /// When the account was registered.
     pub registered_at: Timestamp,
     /// The response metadata.
+    #[serde(skip)]
     pub meta: ResponseMeta,
 }
 
@@ -233,7 +274,7 @@ impl fmt::Debug for Account {
 
 /// A verified webhook event, from [`verify_webhook`](crate::verify_webhook).
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct WebhookEvent {
     /// The event ID, the same on every retry of one delivery; deduplicate on it. `None` for a v1
     /// body.
@@ -242,6 +283,7 @@ pub struct WebhookEvent {
     pub format: WebhookFormat,
     /// The event type from the signed body (wire `event_type`); `None` for a v1 body. Branch on
     /// `search.status` instead.
+    #[serde(rename = "event_type")]
     pub event_type: Option<WebhookEventType>,
     /// Live or sandbox, from the signed body; `None` for a v1 body. Ignore an event from the other
     /// environment.
@@ -252,7 +294,7 @@ pub struct WebhookEvent {
 
 /// A latitude and longitude pair, in degrees. The server checks the ranges.
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Coordinates {
     /// Degrees north; negative is south.
     pub latitude: f64,
@@ -274,7 +316,7 @@ impl Coordinates {
 
 /// The rate limit from a response's `X-RateLimit-*` headers.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct RateLimit {
     /// Requests allowed per window.
     pub limit: i64,
@@ -286,7 +328,7 @@ pub struct RateLimit {
 
 /// One field's problem in a validation error.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct FieldError {
     /// The wire field name, such as `terms.0`; `None` for a problem with the whole body.
     pub field: Option<String>,
@@ -297,7 +339,7 @@ pub struct FieldError {
 /// The metadata of the response a value came from. A header that is missing, sent more than once
 /// or unusable counts as absent.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct ResponseMeta {
     /// The `X-Request-Id`; give it to support.
     pub request_id: Option<String>,
