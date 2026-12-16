@@ -8,8 +8,13 @@ use alsoasked::{Client, Environment};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("ALSOASKED_API_KEY")?;
-    let client = Client::builder(&api_key)
-        .environment(Environment::SANDBOX)
+    let mut builder = Client::builder(&api_key).environment(Environment::SANDBOX);
+    if let Ok(base_url) = std::env::var("ALSOASKED_BASE_URL")
+        && !base_url.is_empty()
+    {
+        builder = builder.base_url(&base_url);
+    }
+    let client = builder
         // Production: leave max_retries at its default. 0 turns the client's retries off, so CI
         // sees errors at once.
         .max_retries(0)

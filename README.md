@@ -3,8 +3,7 @@
 The official Rust client for the [AlsoAsked API](https://developers.alsoasked.com). Give it a list of terms and get
 back the People Also Ask questions for each one, as a tree of typed structs.
 
-> This crate is a pre-release; names may change before 1.0.0. Today it is a signature-only stub: nothing is published,
-> and every call panics with "not implemented".
+> This crate is a pre-release; names may change before 1.0.0. Version 0.0.0.
 
 ## Install
 
@@ -172,8 +171,8 @@ struct App {
     queue: mpsc::UnboundedSender<String>,
 }
 
-async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> StatusCode {
-    match verify_webhook(&body, &headers, &app.signing_key) {
+fn verify_and_queue(app: &App, headers: &HeaderMap, body: &[u8]) -> StatusCode {
+    match verify_webhook(body, headers, &app.signing_key) {
         Ok(event) => {
             // One signing key signs live and sandbox: ignore the other environment's events.
             // A v1 body has no environment; accept it only for a search ID this app made.
@@ -201,6 +200,10 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Sta
     }
 }
 
+async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> StatusCode {
+    verify_and_queue(&app, &headers, &body)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (queue, mut jobs) = mpsc::unbounded_channel();
@@ -211,7 +214,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     tokio::spawn(async move {
         while let Some(search_id) = jobs.recv().await {
-            println!("search {search_id} changed");
+            println!("Queued search {search_id}");
         }
     });
     // axum's default body limit is 2 MB; a large depth-3 search is far bigger.
@@ -219,7 +222,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/webhooks/alsoasked", post(webhook))
         .layer(DefaultBodyLimit::max(1 << 30))
         .with_state(app);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(3000);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -327,6 +334,71 @@ with the work, store `key.as_str()` and read it back with `.parse::<IdempotencyK
 get a `SearchOutcomeUnknown` error, the error has the key the SDK generated: send the same search again with
 `error.idempotency_key()` rather than starting a new one.
 
+If you let the error reach your caller, catch `SearchOutcomeUnknown` and resend the same terms, options and key
+before `error.retry_before()`:
+
+<!-- snippet: safe_resend -->
+```rust
+use alsoasked::{Client, ErrorKind};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let api_key = std::env::var("ALSOASKED_API_KEY")?;
+    let mut builder = Client::builder(&api_key);
+    if let Ok(base_url) = std::env::var("ALSOASKED_BASE_URL")
+        && !base_url.is_empty()
+    {
+        builder = builder.base_url(&base_url);
+    }
+    // Production: leave max_retries at its default; 0 shows the unknown outcome at once.
+    let client = builder.max_retries(0).build()?;
+    let terms = ["When to plant out broad beans?"];
+
+    let search = match client.perform_search(terms).await {
+        Ok(search) => search,
+        Err(error) if error.kind() == ErrorKind::SearchOutcomeUnknown => {
+            println!("Outcome unknown; resending with the same key");
+            let inputs = error
+                .search_inputs()
+                .ok_or_else(|| std::io::Error::other("the error didn't carry the search inputs"))?;
+            let key = error
+                .idempotency_key()
+                .ok_or_else(|| std::io::Error::other("the error didn't carry the key"))?;
+            if error
+                .retry_before()
+                .is_some_and(|when| when < jiff::Timestamp::now())
+            {
+                return Err(error.into());
+            }
+            let mut request = client.perform_search(inputs.terms.clone());
+            if let Some(language) = &inputs.language {
+                request = request.language(language.clone());
+            }
+            if let Some(region) = &inputs.region {
+                request = request.region(region.clone());
+            }
+            if let Some(depth) = inputs.depth {
+                request = request.depth(depth);
+            }
+            if let Some(fresh) = inputs.fresh {
+                request = request.fresh(fresh);
+            }
+            if let Some(notify) = inputs.notify_webhooks {
+                request = request.notify_webhooks(notify);
+            }
+            if let Some(coordinates) = inputs.coordinates {
+                request = request.coordinates(coordinates);
+            }
+            request.idempotency_key(key.clone()).await?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let status = search.status.as_ref().map_or("unknown", |s| s.as_str());
+    println!("Search {}: {}", search.id, status);
+    Ok(())
+}
+```
+
 ## Configuration
 
 `Client::builder(api_key)` takes these as methods, then `build()` creates the client. `Client::from_env()` and
@@ -339,8 +411,13 @@ use alsoasked::{Client, Environment};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("ALSOASKED_API_KEY")?;
-    let client = Client::builder(&api_key)
-        .environment(Environment::SANDBOX)
+    let mut builder = Client::builder(&api_key).environment(Environment::SANDBOX);
+    if let Ok(base_url) = std::env::var("ALSOASKED_BASE_URL")
+        && !base_url.is_empty()
+    {
+        builder = builder.base_url(&base_url);
+    }
+    let client = builder
         // Production: leave max_retries at its default. 0 turns the client's retries off, so CI
         // sees errors at once.
         .max_retries(0)
@@ -361,9 +438,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
 
 Proxy and CA trust come from the built-in reqwest transport's defaults: its `system-proxy` feature reads the
-environment's `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` settings, and certificates come from the platform trust
-store. The SDK configures neither; pass your own `Transport` to change them. SOCKS proxy URLs are not supported.
-The conformance proxy wire case records whether the stack used `HTTPS_PROXY`; it is not a requirement.
+environment's `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` settings. On Linux TLS uses the system CA bundle, so a
+`FROM scratch` or other minimal image needs the `ca-certificates` package. The SDK configures neither; pass your own
+`Transport` to change them. SOCKS proxy URLs are not supported. The conformance proxy wire case records whether the
+stack used `HTTPS_PROXY`; it is not a requirement.
 
 `perform_search()`, `start_search()` and `wait_for_search()` also take `.deadline()`, a `std::time::Instant` that
 bounds the whole call, retries included; bound any other call with `tokio::time::timeout`. `perform_search()` and
@@ -400,7 +478,7 @@ The timestamp is a `jiff::Timestamp`, so the test needs the `jiff` crate too.
 
 - [API documentation](https://developers.alsoasked.com): the endpoints, webhooks, rate limits and credits in full
 - [Examples](https://github.com/AlsoAsked/also-asked-rust/tree/main/examples): the README's examples, an arm for every
-  error kind and the axum webhook handler
+  error kind and the axum and actix-web webhook handlers
 - [CHANGELOG.md](CHANGELOG.md)
 - Bugs and feature requests: [open an issue](https://github.com/AlsoAsked/also-asked-rust/issues). Help with your
   account: [alsoasked.com/contact](https://alsoasked.com/contact)

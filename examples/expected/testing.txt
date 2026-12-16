@@ -1,0 +1,5 @@
+Credits: 110
+valid: k3N8y7xBDvJMlXgy19pzKr14jGZamoQg from live
+tampered: WebhookVerificationError
+stale: WebhookVerificationError
+other environment: ignored

@@ -39,17 +39,21 @@ fn advice(error: &Error) -> &'static str {
 #[tokio::main]
 async fn main() {
     let result = match Client::from_env() {
-        Ok(client) => client.get_account().await,
+        Ok(client) => client.perform_search([" "]).await,
         Err(error) => Err(error),
     };
     match result {
-        Ok(account) => println!("{} credits", account.credits),
+        Ok(search) => println!("Search {}: ok", search.id),
         Err(error) => {
-            println!("{error}: {}", advice(&error));
+            println!("{}", advice(&error));
+            for field_error in error.field_errors() {
+                let field = field_error.field.as_deref().unwrap_or("body");
+                println!("{field}: {}", field_error.message);
+            }
             println!(
-                "request ID {:?}, Ray ID {:?}, retryable {}",
-                error.request_id(),
-                error.ray_id(),
+                "requestId={} rayId={} retryable={}",
+                error.request_id().unwrap_or("none"),
+                error.ray_id().unwrap_or("none"),
                 error.is_retryable()
             );
         }

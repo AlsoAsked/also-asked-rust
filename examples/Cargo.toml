@@ -12,9 +12,16 @@ publish = false
 name = "webhooks-axum"
 path = "webhooks/axum/main.rs"
 
+[[bin]]
+name = "webhooks-actix"
+path = "webhooks/actix/main.rs"
+
 [dependencies]
+actix-web = { version = "4.18.0", default-features = false, features = ["macros"] }
 alsoasked = { path = ".." }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+http = "1.5.0"
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "sync"] }
 
 [lints.clippy]
