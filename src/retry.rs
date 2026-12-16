@@ -72,20 +72,28 @@ pub(crate) enum Action {
 }
 
 /// Classifies one response.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the retry policy reads its status, body type and call budgets together"
-)]
-pub(crate) fn classify(
-    status: u16,
-    typed_status: Option<&str>,
-    is_post: bool,
-    is_poll: bool,
-    retry_after: Option<Duration>,
-    retry_number: u32,
-    conflict_attempt: u32,
-    max_retry_wait: Duration,
-) -> Action {
+pub(crate) struct Classify<'a> {
+    pub status: u16,
+    pub typed_status: Option<&'a str>,
+    pub is_post: bool,
+    pub is_poll: bool,
+    pub retry_after: Option<Duration>,
+    pub retry_number: u32,
+    pub conflict_attempt: u32,
+    pub max_retry_wait: Duration,
+}
+
+pub(crate) fn classify(input: &Classify<'_>) -> Action {
+    let Classify {
+        status,
+        typed_status,
+        is_post,
+        is_poll,
+        retry_after,
+        retry_number,
+        conflict_attempt,
+        max_retry_wait,
+    } = *input;
     if (200..300).contains(&status) {
         return Action::Done;
     }

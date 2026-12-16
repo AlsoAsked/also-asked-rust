@@ -5,25 +5,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::client::Inner;
-use crate::decode::{decode_search_value, parse_success};
+use crate::decode::decode_search_value;
 use crate::defaults::{POLL_GAPS, POLL_INTERVAL, START_SEARCH_CONFLICT_BUDGET, WAIT_TIMEOUT};
-use crate::engine::Engine;
-use crate::exchange::{
-    CallBounds, Outcome, RequestSpec, SearchCall, SearchPayload, SearchState, lock_state,
-};
+use crate::exchange::{CallBounds, Outcome, Request, SearchState, lock_state};
 use crate::failures::FailureBuilder;
-use crate::json::DecodeError;
 use crate::models::{ResponseMeta, Search};
+use crate::request::SearchInputs;
 use crate::retry::{Bound, bounded_delay};
-use crate::{Error, IdempotencyKey, SearchInputs};
-
-fn engine(inner: &Inner) -> Engine<'_> {
-    Engine {
-        config: &inner.config,
-        transport: &inner.transport,
-        seams: &inner.seams,
-    }
-}
+use crate::{Error, IdempotencyKey};
 
 fn builder(inner: &Inner) -> FailureBuilder<'_> {
     FailureBuilder {
@@ -62,83 +51,24 @@ fn decode_post_search(
     state: &crate::exchange::SharedSearch,
     key: &IdempotencyKey,
 ) -> Result<Search, Error> {
-    let builder = builder(inner);
     let meta = outcome.meta.clone();
     let resend_key = {
         let guard = lock_state(state);
         guard.ambiguous.then(|| key.as_str().to_owned())
     };
-    if let Some(encoding) = outcome.reply.undecoded_encoding() {
-        let error = DecodeError::new(format!(
-            "the body has a Content-Encoding the stack did not decode: {encoding}"
-        ));
-        return Err(builder.unexpected(
-            &outcome.exchange,
-            &outcome.reply,
-            Some(Box::new(error)),
-            resend_key.as_deref(),
-            outcome.exchange.identity(),
-        ));
-    }
-    let decoded =
-        parse_success(&outcome.reply.body).and_then(|wire| decode_search_value(&wire, Some(meta)));
-    match decoded {
-        Ok(search) => Ok(search),
-        Err(error) => Err(builder.unexpected(
-            &outcome.exchange,
-            &outcome.reply,
-            Some(Box::new(error)),
-            resend_key.as_deref(),
-            outcome.exchange.identity(),
-        )),
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a search POST's request spec carries its bounds, payload and next state"
-)]
-fn search_spec(
-    inner: &Inner,
-    state: &crate::exchange::SharedSearch,
-    key: &IdempotencyKey,
-    inputs: &SearchInputs,
-    wait: Option<Bound>,
-    deadline: Option<Bound>,
-    perform_search_post: bool,
-    conflict_bound: Option<Bound>,
-) -> RequestSpec {
-    RequestSpec {
-        method: "POST",
-        path: "/search".to_owned(),
-        query: String::new(),
-        payload: Some(SearchPayload {
-            terms: inputs.terms.clone(),
-            inputs: inputs.clone(),
-        }),
-        idempotency_key: Some(key.clone()),
-        max_retries: inner.config.max_retries,
-        max_retry_wait: inner.config.max_retry_wait,
-        bounds: CallBounds { wait, deadline },
-        first_attempt_unbounded: false,
-        search: Some(SearchCall {
-            state: state.clone(),
-            poll: false,
-            conflict_bound,
-            perform_search_post,
-        }),
-        delete_search_id: None,
-    }
+    crate::operations::decode_reply(inner, outcome, resend_key.as_deref(), |wire| {
+        decode_search_value(wire, Some(meta))
+    })
 }
 
 pub(crate) async fn perform_search(
     inner: &Arc<Inner>,
-    sections: SearchInputs,
+    inputs: SearchInputs,
     key: IdempotencyKey,
     wait_timeout: Option<Duration>,
     deadline: Option<Instant>,
 ) -> Result<Search, Error> {
-    validate_search_inputs(&sections)?;
+    validate_search_inputs(&inputs)?;
     let first_sent_at = (inner.seams.now)();
     let wait_bound = Bound::new(
         inner.seams.mono.clone(),
@@ -147,21 +77,23 @@ pub(crate) async fn perform_search(
     let deadline = deadline_bound(inner, deadline);
     let state = Arc::new(std::sync::Mutex::new(SearchState::start(
         key.clone(),
-        sections.clone(),
+        inputs.clone(),
         first_sent_at,
-        sections.terms.len() > 1,
+        inputs.terms.len() > 1,
     )));
-    let spec = search_spec(
-        inner,
-        &state,
+    let spec = Request::search_post(
+        &inner.config,
+        state.clone(),
         &key,
-        &sections,
-        Some(wait_bound.clone()),
-        deadline.clone(),
+        &inputs,
+        CallBounds {
+            wait: Some(wait_bound.clone()),
+            deadline: deadline.clone(),
+        },
         true,
         None,
     );
-    let outcome = engine(inner).request(spec).await?;
+    let outcome = inner.request(spec).await?;
     let search = decode_post_search(inner, &outcome, &state, &key)?;
     let retry_after = outcome.reply.retry_after(outcome.reply.arrived_at);
     let meta = outcome.meta.clone();
@@ -184,31 +116,33 @@ pub(crate) async fn perform_search(
 
 pub(crate) async fn start_search(
     inner: &Arc<Inner>,
-    sections: SearchInputs,
+    inputs: SearchInputs,
     key: IdempotencyKey,
     deadline: Option<Instant>,
 ) -> Result<Search, Error> {
-    validate_search_inputs(&sections)?;
+    validate_search_inputs(&inputs)?;
     let first_sent_at = (inner.seams.now)();
     let deadline = deadline_bound(inner, deadline);
     let state = Arc::new(std::sync::Mutex::new(SearchState::start(
         key.clone(),
-        sections.clone(),
+        inputs.clone(),
         first_sent_at,
         true,
     )));
     let conflict_bound = Bound::new(inner.seams.mono.clone(), START_SEARCH_CONFLICT_BUDGET);
-    let spec = search_spec(
-        inner,
-        &state,
+    let spec = Request::search_post(
+        &inner.config,
+        state.clone(),
         &key,
-        &sections,
-        None,
-        deadline,
+        &inputs,
+        CallBounds {
+            wait: None,
+            deadline,
+        },
         false,
         Some(conflict_bound),
     );
-    let outcome = engine(inner).request(spec).await?;
+    let outcome = inner.request(spec).await?;
     let search = decode_post_search(inner, &outcome, &state, &key)?;
     let retry_after = outcome.reply.retry_after(outcome.reply.arrived_at);
     let meta = outcome.meta.clone();
@@ -278,28 +212,18 @@ async fn wait_loop(
             }
         }
         let key = lock_state(&state).key.clone();
-        let spec = RequestSpec {
-            method: "GET",
-            path: format!("/search/{search_id}"),
-            query: String::new(),
-            payload: None,
-            idempotency_key: key,
-            max_retries: inner.config.max_retries,
-            max_retry_wait: inner.config.max_retry_wait,
-            bounds: CallBounds {
+        let spec = Request::search_poll(
+            &inner.config,
+            state.clone(),
+            &search_id,
+            key,
+            CallBounds {
                 wait: Some(wait_bound.clone()),
                 deadline: deadline.clone(),
             },
-            first_attempt_unbounded: first_get,
-            search: Some(SearchCall {
-                state: state.clone(),
-                poll: true,
-                conflict_bound: None,
-                perform_search_post: false,
-            }),
-            delete_search_id: None,
-        };
-        let outcome = engine(inner).request(spec).await?;
+            first_get,
+        );
+        let outcome = inner.request(spec).await?;
         first_get = false;
         let mut completed_meta: ResponseMeta = outcome.meta.clone();
         {
@@ -333,29 +257,7 @@ fn decode_poll_search(
     outcome: &Outcome,
     meta: ResponseMeta,
 ) -> Result<Search, Error> {
-    let builder = builder(inner);
-    if let Some(encoding) = outcome.reply.undecoded_encoding() {
-        let error = DecodeError::new(format!(
-            "the body has a Content-Encoding the stack did not decode: {encoding}"
-        ));
-        return Err(builder.unexpected(
-            &outcome.exchange,
-            &outcome.reply,
-            Some(Box::new(error)),
-            None,
-            outcome.exchange.identity(),
-        ));
-    }
-    let decoded =
-        parse_success(&outcome.reply.body).and_then(|wire| decode_search_value(&wire, Some(meta)));
-    match decoded {
-        Ok(search) => Ok(search),
-        Err(error) => Err(builder.unexpected(
-            &outcome.exchange,
-            &outcome.reply,
-            Some(Box::new(error)),
-            None,
-            outcome.exchange.identity(),
-        )),
-    }
+    crate::operations::decode_reply(inner, outcome, None, |wire| {
+        decode_search_value(wire, Some(meta))
+    })
 }

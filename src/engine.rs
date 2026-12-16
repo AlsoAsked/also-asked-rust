@@ -4,37 +4,28 @@ use core::future::poll_fn;
 use core::pin::Pin;
 use core::task::Poll;
 use core::time::Duration;
-use std::sync::Arc;
 
 use bytes::Bytes;
 use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
-use http::{HeaderValue, Request};
+use http::{HeaderValue, Request as HttpRequest};
 use serde_json::{Map, Value};
 
 use crate::Error;
-use crate::config::Config;
 use crate::defaults::{
     ASYNC_FIRST_MARGIN, REQUEST_TIMEOUT_OTHER, REQUEST_TIMEOUT_SYNC_POST, SERVER_SYNCHRONOUS_WAIT,
 };
-use crate::exchange::{Exchange, LastSent, Outcome, RequestSpec, Sent, lock_state};
+use crate::exchange::{Exchange, LastSent, Outcome, Request, Sent, lock_state};
 use crate::failures::FailureBuilder;
 use crate::retry::{
-    Action, RetryDelay, backoff, bounded_delay, classify, conflict_delay, retry_after_delay,
+    Action, Classify, RetryDelay, backoff, bounded_delay, classify, conflict_delay,
+    retry_after_delay,
 };
-use crate::seams::Seams;
-use crate::transport::{PartialFailure, Transport, is_timeout};
+use crate::transport::{PartialFailure, is_timeout};
 
 type TransportResult = Result<http::Response<Bytes>, Box<dyn std::error::Error + Send + Sync>>;
 type TransportFuture<'a> = Pin<Box<dyn Future<Output = TransportResult> + Send + 'a>>;
 
-/// The parts of a client an operation needs.
-pub(crate) struct Engine<'a> {
-    pub config: &'a Config,
-    pub transport: &'a Arc<dyn Transport>,
-    pub seams: &'a Seams,
-}
-
-impl Engine<'_> {
+impl crate::client::Inner {
     fn builder(&self) -> FailureBuilder<'_> {
         FailureBuilder {
             secret: &self.config.api_key,
@@ -49,7 +40,7 @@ impl Engine<'_> {
         if guard.async_first || guard.ambiguous {
             return true;
         }
-        if !search.perform_search_post || exchange.spec.method != "POST" {
+        if !search.perform_search_post || exchange.spec.method != http::Method::POST {
             return false;
         }
         let candidate_timeout = self
@@ -82,8 +73,9 @@ impl Engine<'_> {
         if let Some(timeout) = self.config.request_timeout {
             return timeout;
         }
-        let is_search_post =
-            exchange.spec.method == "POST" && exchange.spec.search.is_some() && !exchange.is_poll();
+        let is_search_post = exchange.spec.method == http::Method::POST
+            && exchange.spec.search.is_some()
+            && !exchange.is_poll();
         if is_search_post && !async_flag {
             REQUEST_TIMEOUT_SYNC_POST
         } else {
@@ -100,6 +92,7 @@ impl Engine<'_> {
             "terms".to_owned(),
             Value::Array(
                 payload
+                    .inputs
                     .terms
                     .iter()
                     .map(|term| Value::String(term.clone()))
@@ -140,7 +133,7 @@ impl Engine<'_> {
         &self,
         exchange: &Exchange,
         async_flag: bool,
-    ) -> Result<Request<Bytes>, Error> {
+    ) -> Result<HttpRequest<Bytes>, Error> {
         let spec = &exchange.spec;
         let mut url = format!("{}{}", self.config.base_url, spec.path);
         if !spec.query.is_empty() {
@@ -150,11 +143,8 @@ impl Engine<'_> {
         let uri = url.parse::<http::Uri>().map_err(|_| {
             Error::configuration("The request URL could not be built from the base URL.")
         })?;
-        let mut request = Request::new(Bytes::new());
-        *request.method_mut() = spec
-            .method
-            .parse::<http::Method>()
-            .map_err(|_| Error::configuration("The request method is invalid."))?;
+        let mut request = HttpRequest::new(Bytes::new());
+        *request.method_mut() = spec.method.clone();
         *request.uri_mut() = uri;
         let headers = request.headers_mut();
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -167,7 +157,7 @@ impl Engine<'_> {
             .map_err(|_| Error::configuration("The API key is not a valid header value."))?;
         api_key.set_sensitive(true);
         headers.insert("X-Api-Key", api_key);
-        if spec.method == "POST"
+        if spec.method == http::Method::POST
             && let Some(key) = &spec.idempotency_key
         {
             headers.insert(
@@ -177,7 +167,7 @@ impl Engine<'_> {
                 })?,
             );
         }
-        if spec.method == "POST" {
+        if spec.method == http::Method::POST {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             *request.body_mut() = Bytes::from(Self::search_body(exchange, async_flag));
         }
@@ -218,7 +208,7 @@ impl Engine<'_> {
     }
 
     /// Sends one logical request with the retry policy.
-    pub(crate) async fn request(&self, spec: RequestSpec) -> Result<Outcome, Error> {
+    pub(crate) async fn request(&self, spec: Request) -> Result<Outcome, Error> {
         let mut exchange = Exchange::new(spec);
         loop {
             let bound_reply = exchange
@@ -314,7 +304,7 @@ impl Engine<'_> {
 
     async fn send(
         &self,
-        request: Request<Bytes>,
+        request: HttpRequest<Bytes>,
         timeout: Duration,
         wait_end: Option<Duration>,
     ) -> Sent {
@@ -402,16 +392,16 @@ impl Engine<'_> {
             exchange.retry_number.saturating_add(1)
         };
         let conflict_attempt = exchange.conflict_attempt.saturating_add(1);
-        let action = classify(
-            reply.status,
-            typed_status.as_deref(),
-            exchange.is_post(),
-            exchange.is_poll(),
+        let action = classify(&Classify {
+            status: reply.status,
+            typed_status: typed_status.as_deref(),
+            is_post: exchange.is_post(),
+            is_poll: exchange.is_poll(),
             retry_after,
             retry_number,
             conflict_attempt,
-            exchange.spec.max_retry_wait,
-        );
+            max_retry_wait: exchange.spec.max_retry_wait,
+        });
         match action {
             Action::Done => Ok(Some(Self::done(exchange, reply))),
             Action::Raise => Err(builder.error_for(exchange, reply)),
@@ -535,19 +525,7 @@ impl Engine<'_> {
     }
 
     async fn confirm_deleted(&self, exchange: &Exchange, search_id: &str) -> bool {
-        let spec = RequestSpec {
-            method: "GET",
-            path: format!("/search/{search_id}"),
-            query: String::new(),
-            payload: None,
-            idempotency_key: None,
-            max_retries: exchange.spec.max_retries,
-            max_retry_wait: exchange.spec.max_retry_wait,
-            bounds: exchange.spec.bounds.clone(),
-            first_attempt_unbounded: false,
-            search: None,
-            delete_search_id: None,
-        };
+        let spec = Request::confirm_get(&self.config, search_id, exchange.spec.bounds.clone());
         let confirmation = Box::pin(self.request(spec)).await;
         let Ok(outcome) = confirmation else {
             return false;

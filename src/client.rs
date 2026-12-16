@@ -3,7 +3,7 @@
 use core::{fmt, time::Duration};
 use std::sync::Arc;
 
-use crate::config::{Config, make_config};
+use crate::config::{Config, ConfigOptions, make_config};
 use crate::operations;
 use crate::pager::SearchPager;
 use crate::request::{PerformSearchRequest, StartSearchRequest, WaitForSearchRequest};
@@ -339,15 +339,15 @@ impl ClientBuilder {
     /// environment, zero `request_timeout` or `user_agent_suffix`, or when the `rustls` feature is
     /// off and no transport was set.
     pub fn build(self) -> Result<Client, Error> {
-        let config = make_config(
-            &self.api_key,
-            self.environment,
-            self.base_url.as_deref(),
-            self.request_timeout,
-            self.max_retries,
-            self.max_retry_wait,
-            self.user_agent_suffix.as_deref(),
-        )?;
+        let config = make_config(ConfigOptions {
+            api_key: &self.api_key,
+            environment: self.environment,
+            base_url: self.base_url.as_deref(),
+            request_timeout: self.request_timeout,
+            max_retries: self.max_retries,
+            max_retry_wait: self.max_retry_wait,
+            user_agent_suffix: self.user_agent_suffix.as_deref(),
+        })?;
         let seams = self.seams.unwrap_or_else(Seams::production);
         let transport: Arc<dyn Transport> = match self.transport {
             Some(transport) => transport,

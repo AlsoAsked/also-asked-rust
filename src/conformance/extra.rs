@@ -24,7 +24,7 @@ use crate::decode::{decode_account_value, decode_page_value, decode_search_value
 use crate::defaults::MAX_RESET_SECONDS;
 use crate::error::{ErrorFields, ErrorKind};
 use crate::exchange::{
-    CallBounds, Exchange, LastSent, RequestSpec, SearchCall, SearchPayload, SearchState, lock_state,
+    CallBounds, Exchange, LastSent, Request, SearchCall, SearchPayload, SearchState, lock_state,
 };
 use crate::failures::FailureBuilder;
 use crate::json::{as_integer_in_range, exact_integer, redact};
@@ -59,9 +59,9 @@ fn reply(status: u16, headers: Vec<(&str, &str)>, body: &[u8]) -> Reply {
     }
 }
 
-fn base_spec(method: &'static str, path: &str) -> RequestSpec {
-    RequestSpec {
-        method,
+fn base_spec(method: &'static str, path: &str) -> Request {
+    Request {
+        method: method.parse().unwrap_or(http::Method::GET),
         path: path.to_owned(),
         query: String::new(),
         payload: None,
@@ -420,7 +420,6 @@ fn failure_builder_edges() {
         let mut spec = base_spec("POST", "/search");
         spec.idempotency_key = Some(key.clone());
         spec.payload = Some(SearchPayload {
-            terms: vec!["term".to_owned()],
             inputs: SearchInputs::from_terms(vec!["term".to_owned()]),
         });
         spec.search = Some(SearchCall {
@@ -574,27 +573,20 @@ async fn engine_build_request_edges() {
             headers: Vec::new(),
             body: b"{}".to_vec(),
         });
-        crate::engine::Engine {
-            config: Box::leak(Box::new(config)),
-            transport: Box::leak(Box::new(transport)),
-            seams: Box::leak(Box::new(Seams::production())),
+        crate::client::Inner {
+            config,
+            transport,
+            seams: Seams::production(),
         }
     };
     let base = config_of(&dummy_client(200, vec![], b"{}"));
-    let cases: Vec<(crate::config::Config, RequestSpec)> = vec![
+    let cases: Vec<(crate::config::Config, Request)> = vec![
         (
             crate::config::Config {
                 base_url: "not a url".to_owned(),
                 ..base.clone()
             },
             base_spec("GET", "/account"),
-        ),
-        (
-            base.clone(),
-            RequestSpec {
-                method: "BAD METHOD",
-                ..base_spec("GET", "/account")
-            },
         ),
         (
             crate::config::Config {
@@ -612,7 +604,7 @@ async fn engine_build_request_edges() {
         ),
         (
             base.clone(),
-            RequestSpec {
+            Request {
                 idempotency_key: Some(IdempotencyKey::from_validated("bad key\n".to_owned())),
                 ..base_spec("POST", "/search")
             },

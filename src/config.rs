@@ -277,15 +277,26 @@ fn split_host_port(authority: &str) -> Result<(&str, Option<&str>), Error> {
 }
 
 /// Builds a configuration, validating the key, options, environment and base URL.
-pub(crate) fn make_config(
-    api_key: &str,
-    environment: Option<Environment>,
-    base_url: Option<&str>,
-    request_timeout: Option<Duration>,
-    max_retries: Option<u32>,
-    max_retry_wait: Option<Duration>,
-    user_agent_suffix: Option<&str>,
-) -> Result<Config, Error> {
+pub(crate) struct ConfigOptions<'a> {
+    pub api_key: &'a str,
+    pub environment: Option<Environment>,
+    pub base_url: Option<&'a str>,
+    pub request_timeout: Option<Duration>,
+    pub max_retries: Option<u32>,
+    pub max_retry_wait: Option<Duration>,
+    pub user_agent_suffix: Option<&'a str>,
+}
+
+pub(crate) fn make_config(options: ConfigOptions<'_>) -> Result<Config, Error> {
+    let ConfigOptions {
+        api_key,
+        environment,
+        base_url,
+        request_timeout,
+        max_retries,
+        max_retry_wait,
+        user_agent_suffix,
+    } = options;
     validate_api_key(api_key)?;
     if request_timeout.is_some_and(|timeout| timeout.is_zero()) {
         return Err(Error::configuration("request_timeout must be above zero."));

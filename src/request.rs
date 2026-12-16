@@ -3,7 +3,7 @@
 use core::{fmt, pin::Pin, time::Duration};
 use std::time::Instant;
 
-use crate::{Client, Coordinates, Error, IdempotencyKey, Language, Region, Search, SearchInputs};
+use crate::{Client, Coordinates, Error, IdempotencyKey, Language, Region, Search};
 
 /// The future a request builder turns into.
 type SearchFuture = Pin<Box<dyn Future<Output = Result<Search, Error>> + Send>>;
@@ -82,6 +82,41 @@ macro_rules! search_inputs {
             }
         }
     };
+}
+
+/// The terms and inputs a `POST /search` sent, for a safe resend after
+/// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown). Never the headers.
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub struct SearchInputs {
+    /// The terms, in the order sent.
+    pub terms: Vec<String>,
+    /// The `language` input, if set.
+    pub language: Option<Language>,
+    /// The `region` input, if set.
+    pub region: Option<Region>,
+    /// The `depth` input, if set.
+    pub depth: Option<i32>,
+    /// The `fresh` input, if set.
+    pub fresh: Option<bool>,
+    /// The `notify_webhooks` input, if set.
+    pub notify_webhooks: Option<bool>,
+    /// The `coordinates` input, if set.
+    pub coordinates: Option<Coordinates>,
+}
+
+impl SearchInputs {
+    pub(crate) const fn from_terms(terms: Vec<String>) -> Self {
+        Self {
+            terms,
+            language: None,
+            region: None,
+            depth: None,
+            fresh: None,
+            notify_webhooks: None,
+            coordinates: None,
+        }
+    }
 }
 
 /// Performs a search and waits for it, from [`Client::perform_search`]. Set the inputs, then

@@ -10,7 +10,7 @@ use crate::reply::message_time;
 pub(crate) struct RequestIdentity {
     pub request_ids: Vec<String>,
     pub ray_ids: Vec<String>,
-    pub method: &'static str,
+    pub method: String,
     pub path: String,
     pub last_response_at: Option<Timestamp>,
     pub last_attempt_at: Option<Timestamp>,
@@ -18,7 +18,7 @@ pub(crate) struct RequestIdentity {
 
 /// The safe-resend call, in this SDK's spelling.
 pub(crate) fn perform_search_with_key(key: &str) -> String {
-    format!("perform_search(terms).idempotency_key(\"{key}\")")
+    format!("perform_search(terms).idempotency_key(\"{key}\".parse()?)")
 }
 
 /// The call that keeps waiting, in this SDK's spelling.

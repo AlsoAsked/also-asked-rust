@@ -6,10 +6,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use jiff::Timestamp;
 
 use crate::IdempotencyKey;
-use crate::error::SearchInputs;
+use crate::config::Config;
 use crate::messages::RequestIdentity;
 use crate::models::{ResponseMeta, Search};
 use crate::reply::Reply;
+use crate::request::SearchInputs;
 use crate::retry::Bound;
 
 /// The state one search call keeps across its POST and its wait.
@@ -144,14 +145,13 @@ impl CallBounds {
 /// The search inputs a `POST /search` serialises on each attempt.
 #[derive(Clone)]
 pub(crate) struct SearchPayload {
-    pub terms: Vec<String>,
     pub inputs: SearchInputs,
 }
 
 /// What a caller asks the transport to send.
 #[derive(Clone)]
-pub(crate) struct RequestSpec {
-    pub method: &'static str,
+pub(crate) struct Request {
+    pub method: http::Method,
     pub path: String,
     pub query: String,
     pub payload: Option<SearchPayload>,
@@ -162,6 +162,135 @@ pub(crate) struct RequestSpec {
     pub first_attempt_unbounded: bool,
     pub search: Option<SearchCall>,
     pub delete_search_id: Option<String>,
+}
+
+impl Request {
+    fn base(config: &Config, method: http::Method, path: String, query: String) -> Self {
+        Self {
+            method,
+            path,
+            query,
+            payload: None,
+            idempotency_key: None,
+            max_retries: config.max_retries,
+            max_retry_wait: config.max_retry_wait,
+            bounds: CallBounds::none(),
+            first_attempt_unbounded: false,
+            search: None,
+            delete_search_id: None,
+        }
+    }
+
+    pub(crate) fn get_account(config: &Config) -> Self {
+        Self::base(
+            config,
+            http::Method::GET,
+            "/account".to_owned(),
+            String::new(),
+        )
+    }
+
+    pub(crate) fn list_searches(config: &Config, page: Option<i64>, count: Option<i64>) -> Self {
+        let mut query = Vec::new();
+        if let Some(page) = page {
+            query.push(format!("page={page}"));
+        }
+        if let Some(count) = count {
+            query.push(format!("count={count}"));
+        }
+        Self::base(
+            config,
+            http::Method::GET,
+            "/search".to_owned(),
+            query.join("&"),
+        )
+    }
+
+    pub(crate) fn get_search(config: &Config, search_id: &str) -> Self {
+        Self::base(
+            config,
+            http::Method::GET,
+            format!("/search/{search_id}"),
+            String::new(),
+        )
+    }
+
+    pub(crate) fn delete_search(config: &Config, search_id: &str) -> Self {
+        let mut request = Self::base(
+            config,
+            http::Method::DELETE,
+            format!("/search/{search_id}"),
+            String::new(),
+        );
+        request.delete_search_id = Some(search_id.to_owned());
+        request
+    }
+
+    pub(crate) fn search_post(
+        config: &Config,
+        state: SharedSearch,
+        key: &IdempotencyKey,
+        inputs: &SearchInputs,
+        bounds: CallBounds,
+        perform_search_post: bool,
+        conflict_bound: Option<Bound>,
+    ) -> Self {
+        let mut request = Self::base(
+            config,
+            http::Method::POST,
+            "/search".to_owned(),
+            String::new(),
+        );
+        request.payload = Some(SearchPayload {
+            inputs: inputs.clone(),
+        });
+        request.idempotency_key = Some(key.clone());
+        request.bounds = bounds;
+        request.search = Some(SearchCall {
+            state,
+            poll: false,
+            conflict_bound,
+            perform_search_post,
+        });
+        request
+    }
+
+    pub(crate) fn search_poll(
+        config: &Config,
+        state: SharedSearch,
+        search_id: &str,
+        key: Option<IdempotencyKey>,
+        bounds: CallBounds,
+        first_attempt_unbounded: bool,
+    ) -> Self {
+        let mut request = Self::base(
+            config,
+            http::Method::GET,
+            format!("/search/{search_id}"),
+            String::new(),
+        );
+        request.idempotency_key = key;
+        request.bounds = bounds;
+        request.first_attempt_unbounded = first_attempt_unbounded;
+        request.search = Some(SearchCall {
+            state,
+            poll: true,
+            conflict_bound: None,
+            perform_search_post: false,
+        });
+        request
+    }
+
+    pub(crate) fn confirm_get(config: &Config, search_id: &str, bounds: CallBounds) -> Self {
+        let mut request = Self::base(
+            config,
+            http::Method::GET,
+            format!("/search/{search_id}"),
+            String::new(),
+        );
+        request.bounds = bounds;
+        request
+    }
 }
 
 /// The search POST of an exchange whose outcome is unknown: its state and the key it sent.
@@ -180,7 +309,7 @@ pub(crate) enum LastSent {
 
 /// One logical request's retry state.
 pub(crate) struct Exchange {
-    pub spec: RequestSpec,
+    pub spec: Request,
     pub request_ids: Vec<String>,
     pub ray_ids: Vec<String>,
     pub attempt_number: u32,
@@ -197,7 +326,7 @@ pub(crate) struct Exchange {
 }
 
 impl Exchange {
-    pub(crate) fn new(spec: RequestSpec) -> Self {
+    pub(crate) fn new(spec: Request) -> Self {
         Self {
             spec,
             request_ids: Vec::new(),
@@ -215,8 +344,8 @@ impl Exchange {
         }
     }
 
-    pub(crate) const fn is_post(&self) -> bool {
-        matches!(self.spec.method.as_bytes(), b"POST")
+    pub(crate) fn is_post(&self) -> bool {
+        self.spec.method == http::Method::POST
     }
 
     pub(crate) fn is_poll(&self) -> bool {
@@ -269,7 +398,7 @@ impl Exchange {
         RequestIdentity {
             request_ids: self.request_ids.clone(),
             ray_ids: self.ray_ids.clone(),
-            method: self.spec.method,
+            method: self.spec.method.as_str().to_owned(),
             path: self.spec.path.clone(),
             last_response_at: self.last_response_at,
             last_attempt_at: self.last_attempt_at,

@@ -511,7 +511,7 @@ impl FailureBuilder<'_> {
                 identity.unwrap_or_else(|| RequestIdentity {
                     request_ids: Vec::new(),
                     ray_ids: Vec::new(),
-                    method: exchange.spec.method,
+                    method: exchange.spec.method.as_str().to_owned(),
                     path: exchange.spec.path.clone(),
                     last_response_at: None,
                     last_attempt_at: None,

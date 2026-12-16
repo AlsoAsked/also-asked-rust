@@ -7,8 +7,7 @@ use serde_json::Value;
 use crate::Error;
 use crate::client::Inner;
 use crate::decode::{decode_account_value, decode_page_value, decode_search_value, parse_success};
-use crate::engine::Engine;
-use crate::exchange::{Outcome, RequestSpec};
+use crate::exchange::{Outcome, Request};
 use crate::failures::FailureBuilder;
 use crate::json::DecodeError;
 use crate::models::{Account, ResponseMeta, Search, SearchPage};
@@ -24,33 +23,12 @@ pub(crate) fn validate_search_id(search_id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn engine(inner: &Inner) -> Engine<'_> {
-    Engine {
-        config: &inner.config,
-        transport: &inner.transport,
-        seams: &inner.seams,
-    }
-}
-
-fn base_spec(inner: &Inner, method: &'static str, path: String) -> RequestSpec {
-    RequestSpec {
-        method,
-        path,
-        query: String::new(),
-        payload: None,
-        idempotency_key: None,
-        max_retries: inner.config.max_retries,
-        max_retry_wait: inner.config.max_retry_wait,
-        bounds: crate::exchange::CallBounds::none(),
-        first_attempt_unbounded: false,
-        search: None,
-        delete_search_id: None,
-    }
-}
-
-fn decode_or_unexpected<T>(
+/// Decodes a response body and turns a decoding failure into the contract's unexpected-response
+/// error. `resend_key` carries the key only for an ambiguous search POST.
+pub(crate) fn decode_reply<T>(
     inner: &Inner,
     outcome: &Outcome,
+    resend_key: Option<&str>,
     decode: impl FnOnce(&Value) -> Result<T, DecodeError>,
 ) -> Result<T, Error> {
     let builder = FailureBuilder {
@@ -64,7 +42,7 @@ fn decode_or_unexpected<T>(
             &outcome.exchange,
             &outcome.reply,
             Some(Box::new(error)),
-            None,
+            resend_key,
             outcome.exchange.identity(),
         ));
     }
@@ -75,16 +53,22 @@ fn decode_or_unexpected<T>(
             &outcome.exchange,
             &outcome.reply,
             Some(Box::new(error)),
-            None,
+            resend_key,
             outcome.exchange.identity(),
         )),
     }
 }
 
+fn decode_or_unexpected<T>(
+    inner: &Inner,
+    outcome: &Outcome,
+    decode: impl FnOnce(&Value) -> Result<T, DecodeError>,
+) -> Result<T, Error> {
+    decode_reply(inner, outcome, None, decode)
+}
+
 pub(crate) async fn get_account(inner: &Arc<Inner>) -> Result<Account, Error> {
-    let outcome = engine(inner)
-        .request(base_spec(inner, "GET", "/account".to_owned()))
-        .await?;
+    let outcome = inner.request(Request::get_account(&inner.config)).await?;
     let meta = outcome.meta.clone();
     decode_or_unexpected(inner, &outcome, |wire| decode_account_value(wire, meta))
 }
@@ -94,24 +78,17 @@ pub(crate) async fn list_page(
     page: Option<i64>,
     count: Option<i64>,
 ) -> Result<SearchPage, Error> {
-    let mut query = Vec::new();
-    if let Some(page) = page {
-        query.push(format!("page={page}"));
-    }
-    if let Some(count) = count {
-        query.push(format!("count={count}"));
-    }
-    let mut spec = base_spec(inner, "GET", "/search".to_owned());
-    spec.query = query.join("&");
-    let outcome = engine(inner).request(spec).await?;
+    let outcome = inner
+        .request(Request::list_searches(&inner.config, page, count))
+        .await?;
     let meta = outcome.meta.clone();
     decode_or_unexpected(inner, &outcome, |wire| decode_page_value(wire, meta))
 }
 
 pub(crate) async fn get_search(inner: &Arc<Inner>, search_id: &str) -> Result<Search, Error> {
     validate_search_id(search_id)?;
-    let outcome = engine(inner)
-        .request(base_spec(inner, "GET", format!("/search/{search_id}")))
+    let outcome = inner
+        .request(Request::get_search(&inner.config, search_id))
         .await?;
     let meta = outcome.meta.clone();
     decode_or_unexpected(inner, &outcome, |wire| {
@@ -124,8 +101,8 @@ pub(crate) async fn delete_search(
     search_id: &str,
 ) -> Result<ResponseMeta, Error> {
     validate_search_id(search_id)?;
-    let mut spec = base_spec(inner, "DELETE", format!("/search/{search_id}"));
-    spec.delete_search_id = Some(search_id.to_owned());
-    let outcome = engine(inner).request(spec).await?;
+    let outcome = inner
+        .request(Request::delete_search(&inner.config, search_id))
+        .await?;
     Ok(outcome.meta)
 }

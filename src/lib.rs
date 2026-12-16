@@ -53,7 +53,7 @@ pub use enums::{
     Environment, PlanType, QueryStatus, SearchStatus, WebhookEventType, WebhookFormat,
     WebhookVerificationReason,
 };
-pub use error::{Error, ErrorKind, SearchInputs};
+pub use error::{Error, ErrorKind};
 pub use idempotency::IdempotencyKey;
 pub use locales::{Language, Region};
 pub use models::{
@@ -61,7 +61,7 @@ pub use models::{
     SearchResult, SearchSummary, WebhookEvent,
 };
 pub use pager::SearchPager;
-pub use request::{PerformSearchRequest, StartSearchRequest, WaitForSearchRequest};
+pub use request::{PerformSearchRequest, SearchInputs, StartSearchRequest, WaitForSearchRequest};
 pub use transport::Transport;
 #[cfg(feature = "webhooks")]
 pub use webhook::verify_webhook;
