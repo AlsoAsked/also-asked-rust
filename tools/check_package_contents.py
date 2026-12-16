@@ -16,6 +16,7 @@ ALLOWED_FILES = {
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
+    "build.rs",
 }
 
 

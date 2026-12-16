@@ -13,7 +13,7 @@ keywords = ["alsoasked", "api-client", "people-also-ask", "seo", "serp"]
 categories = ["api-bindings", "web-programming::http-client"]
 exclude = ["/src/conformance/"]
 # Cargo leaves examples/ out of the .crate in any case: examples/Cargo.toml makes it a separate package.
-include = ["/src/**/*.rs", "/build.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+include = ["/src/client.rs", "/src/config.rs", "/src/decode.rs", "/src/defaults.rs", "/src/engine.rs", "/src/enums.rs", "/src/error.rs", "/src/exchange.rs", "/src/failures.rs", "/src/idempotency.rs", "/src/json.rs", "/src/lib.rs", "/src/locales.rs", "/src/messages.rs", "/src/models.rs", "/src/operations.rs", "/src/pager.rs", "/src/reply.rs", "/src/request.rs", "/src/retry.rs", "/src/seams.rs", "/src/search.rs", "/src/testing.rs", "/src/time.rs", "/src/transport.rs", "/src/webhook.rs", "/build.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
 all-features = true
