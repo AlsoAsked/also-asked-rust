@@ -55,6 +55,10 @@ def wait_for_port(port: int, process: subprocess.Popen[str]) -> None:
 def main() -> int:
     """Run the selected handlers."""
     wanted = sys.argv[1:] or list(BINARIES)
+    unknown = sorted(set(wanted) - set(BINARIES))
+    if unknown:
+        print(f"unknown handler names: {', '.join(unknown)}", file=sys.stderr)
+        return 1
     base, mock, directory = start_mock_server()
     failures = 0
     try:

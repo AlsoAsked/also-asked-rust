@@ -17,10 +17,19 @@ pub(crate) fn conformance() -> PathBuf {
     root().join("conformance")
 }
 
-/// Reads a JSON file.
-pub(crate) fn read_json(path: &std::path::Path) -> Value {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    serde_json::from_str(&text).unwrap_or(Value::Null)
+/// Reads a JSON file, reporting its path on failure.
+pub(crate) fn read_json(path: &std::path::Path) -> Result<Value, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[expect(
+    clippy::panic,
+    reason = "the conformance corpus loader only runs inside tests"
+)]
+pub(crate) fn required_json(path: &std::path::Path) -> Value {
+    read_json(path).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// The contract's names and call forms for Rust, for filling message placeholders.
@@ -32,7 +41,7 @@ pub(crate) struct Contract {
 impl Contract {
     fn load() -> Self {
         let mut symbols = HashMap::new();
-        let names = read_json(&conformance().join("contract/names.json"));
+        let names = required_json(&conformance().join("contract/names.json"));
         if let Some(rows) = names.get("rows").and_then(Value::as_array) {
             for row in rows {
                 let Some(id) = row.get("id").and_then(Value::as_str) else {
@@ -51,7 +60,7 @@ impl Contract {
             }
         }
         let mut forms = HashMap::new();
-        let errors = read_json(&conformance().join("contract/errors.json"));
+        let errors = required_json(&conformance().join("contract/errors.json"));
         if let Some(object) = errors.get("callForms").and_then(Value::as_object) {
             for (name, languages) in object {
                 if name.starts_with('$') {
@@ -263,7 +272,7 @@ pub(crate) fn merge_case(scenario: &Value, case: &Value) -> Value {
 
 /// Reads the scenario with an optional case applied.
 pub(crate) fn load_scenario(id: &str, case_name: Option<&str>) -> Value {
-    let manifest = read_json(&conformance().join("scenarios/manifest.json"));
+    let manifest = required_json(&conformance().join("scenarios/manifest.json"));
     let entry = manifest
         .get("scenarios")
         .and_then(Value::as_array)
@@ -278,7 +287,7 @@ pub(crate) fn load_scenario(id: &str, case_name: Option<&str>) -> Value {
     else {
         return Value::Null;
     };
-    let scenario = read_json(&conformance().join(file));
+    let scenario = required_json(&conformance().join(file));
     match case_name {
         None => scenario,
         Some(name) => {
@@ -294,7 +303,7 @@ pub(crate) fn load_scenario(id: &str, case_name: Option<&str>) -> Value {
 
 /// Reads a webhook vector by name.
 pub(crate) fn load_vector(name: &str) -> Value {
-    read_json(
+    required_json(
         &conformance()
             .join("webhooks/vectors")
             .join(format!("{name}.json")),
@@ -472,7 +481,7 @@ pub(crate) fn reply_body(reply: &Value) -> Vec<u8> {
 
 /// The manifest's scenario entries.
 pub(crate) fn manifest_scenarios() -> Vec<Value> {
-    read_json(&conformance().join("scenarios/manifest.json"))
+    required_json(&conformance().join("scenarios/manifest.json"))
         .get("scenarios")
         .and_then(Value::as_array)
         .cloned()
@@ -481,15 +490,40 @@ pub(crate) fn manifest_scenarios() -> Vec<Value> {
 
 /// The manifest's webhook vector entries.
 pub(crate) fn manifest_vectors() -> Vec<Value> {
-    read_json(&conformance().join("scenarios/manifest.json"))
+    required_json(&conformance().join("scenarios/manifest.json"))
         .get("vectors")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
 }
 
+fn submodule_worktree() -> bool {
+    let output = std::process::Command::new("git")
+        .args([
+            "-C",
+            &conformance().to_string_lossy(),
+            "rev-parse",
+            "--show-toplevel",
+        ])
+        .output();
+    let Some(output) = output.ok().filter(|output| output.status.success()) else {
+        return false;
+    };
+    let top = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    match (
+        std::fs::canonicalize(top),
+        std::fs::canonicalize(conformance()),
+    ) {
+        (Ok(top), Ok(here)) => top == here,
+        _ => false,
+    }
+}
+
 /// The contract tag the submodule is at.
 pub(crate) fn contract_tag() -> String {
+    if !submodule_worktree() {
+        return String::new();
+    }
     let output = std::process::Command::new("git")
         .args([
             "-C",
@@ -514,6 +548,9 @@ pub(crate) fn contract_tag() -> String {
 
 /// The conformance submodule's commit.
 pub(crate) fn contract_commit() -> String {
+    if !submodule_worktree() {
+        return String::new();
+    }
     std::process::Command::new("git")
         .args(["-C", &conformance().to_string_lossy(), "rev-parse", "HEAD"])
         .output()

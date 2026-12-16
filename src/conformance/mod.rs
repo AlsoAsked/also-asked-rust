@@ -117,7 +117,8 @@ async fn conformance_scenarios_and_vectors() {
     };
     let mut results: Map<String, Value> = Map::new();
     let mut problems: Vec<String> = Vec::new();
-    let skips: HashMap<String, String> = read_json(&corpus::root().join("conformance-skips.json"))
+    let skipped = read_json(&corpus::root().join("conformance-skips.json")).unwrap_or_default();
+    let skips: HashMap<String, String> = skipped
         .as_array()
         .map(|items| {
             items
@@ -285,7 +286,7 @@ async fn conformance_scenarios_and_vectors() {
 
 #[test]
 fn checker_vectors_match() {
-    let document = read_json(&conformance().join("scenarios/checker-vectors.json"));
+    let document = corpus::required_json(&conformance().join("scenarios/checker-vectors.json"));
     let vectors = document
         .get("vectors")
         .and_then(Value::as_array)

@@ -68,6 +68,20 @@ impl SearchPager {
         }
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let mut pager = client.iterate_searches(Some(1), Some(100));
+    /// while let Some(summary) = pager.try_next().await? {
+    ///     println!("{}", summary.id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Returns the next search, or `None` after the last page.
     ///
     /// # Errors

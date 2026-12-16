@@ -302,8 +302,8 @@ pub(crate) struct PendingPost {
 
 /// The last attempt's result, kept as the cause of an error a bound or the outcome rule raises.
 pub(crate) enum LastSent {
-    Whole(Reply),
-    Partial { reply: Reply, timed_out: bool },
+    Whole(Box<Reply>),
+    Partial { timed_out: bool },
     None { timed_out: bool },
 }
 

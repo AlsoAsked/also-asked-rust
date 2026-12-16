@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,10 +16,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+from check_package_contents import problems as content_problems
 from harness import ROOT, SANDBOX_KEY, open_session, start_mock_server, stop_mock_server
-
-ALLOWED = {"Cargo.toml", "Cargo.toml.orig", ".cargo_vcs_info.json", "Cargo.lock", "README.md", "CHANGELOG.md", "LICENSE"}
-
 
 def main() -> int:
     """Run the packaging test."""
@@ -36,20 +35,11 @@ def main() -> int:
         crate = ROOT / "target" / "package" / f"alsoasked-{version}.crate"
     else:
         crate = args.crate.resolve()
+    bad = content_problems(crate)
+    if bad:
+        print(f"unexpected files in the .crate: {bad}", file=sys.stderr)
+        return 1
     with tarfile.open(crate, "r:gz") as archive:
-        names = sorted(member.name for member in archive.getmembers() if member.isfile())
-        bad = [
-            name
-            for name in names
-            if not (
-                name in ALLOWED
-                or name.startswith(f"alsoasked-{version}/src/")
-                or name in {f"alsoasked-{version}/{allowed}" for allowed in ALLOWED}
-            )
-        ]
-        if bad:
-            print(f"unexpected files in the .crate: {bad}", file=sys.stderr)
-            return 1
         directory = Path(tempfile.mkdtemp(prefix="alsoasked-package-"))
         try:
             archive.extractall(directory, filter="data")
@@ -108,12 +98,7 @@ tokio = {{ version = "1.54.1", features = ["macros", "rt-multi-thread"] }}
             finally:
                 stop_mock_server(mock, mock_directory)
         finally:
-            for path in sorted(directory.rglob("*"), reverse=True):
-                if path.is_file():
-                    path.unlink()
-                elif path.is_dir():
-                    path.rmdir()
-            directory.rmdir()
+            shutil.rmtree(directory, ignore_errors=True)
     return 0
 
 

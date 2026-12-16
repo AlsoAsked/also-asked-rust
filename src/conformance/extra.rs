@@ -7,8 +7,7 @@
 //! runner, so the coverage floor measures shipped library code only.
 
 use core::time::Duration;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -16,9 +15,6 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use jiff::Timestamp;
 
 use crate::conformance::clock::VirtualClock;
-use crate::conformance::corpus::Contract;
-use crate::conformance::runner::Pass;
-use crate::conformance::state::StepOutcome;
 use crate::decode::{decode_account_value, decode_page_value, decode_search_value, decode_webhook};
 use crate::defaults::MAX_RESET_SECONDS;
 use crate::error::{ErrorFields, ErrorKind};
@@ -35,8 +31,8 @@ use crate::testing::{SAMPLE_WEBHOOK_BODY, sign_webhook_for_testing};
 use crate::time::{parse_imf_fixdate, parse_rfc3339};
 use crate::transport::{PartialFailure, ReqwestTransport, Transport};
 use crate::{
-    Account, Client, Coordinates, Environment, Error, ErrorKind as PublicErrorKind, IdempotencyKey,
-    SearchInputs, WebhookFormat, WebhookVerificationReason, verify_webhook,
+    Account, Client, Environment, Error, ErrorKind as PublicErrorKind, IdempotencyKey,
+    SearchInputs, WebhookVerificationReason, verify_webhook,
 };
 
 fn reply(status: u16, headers: Vec<(&str, &str)>, body: &[u8]) -> Reply {
@@ -55,6 +51,7 @@ fn reply(status: u16, headers: Vec<(&str, &str)>, body: &[u8]) -> Reply {
         headers: map,
         body: Bytes::copy_from_slice(body),
         arrived_at: Timestamp::UNIX_EPOCH,
+        typed: OnceLock::new(),
     }
 }
 
@@ -251,6 +248,12 @@ fn decode_edges() {
 }
 
 #[test]
+fn json_value_display() {
+    let value = JsonValue::from(serde_json::json!({"b": [1, true, null], "a": "x"}));
+    assert_eq!(value.to_string(), r#"{"a":"x","b":[1,true,null]}"#);
+}
+
+#[test]
 fn webhook_edges() {
     let body = SAMPLE_WEBHOOK_BODY.as_bytes();
     let now = Timestamp::now();
@@ -307,6 +310,7 @@ fn reply_edges() {
         headers,
         body: Bytes::new(),
         arrived_at: Timestamp::UNIX_EPOCH,
+        typed: OnceLock::new(),
     };
     let _ = reply.meta(None, false);
     let mut bad = HeaderMap::new();
@@ -319,6 +323,7 @@ fn reply_edges() {
         headers: bad,
         body: Bytes::new(),
         arrived_at: Timestamp::UNIX_EPOCH,
+        typed: OnceLock::new(),
     };
     assert!(reply.retry_after(Timestamp::UNIX_EPOCH).is_none());
 }
@@ -408,11 +413,8 @@ fn failure_builder_edges() {
     let key = IdempotencyKey::from_validated("2b5d3c1e-8f4a-4c6b-9d2e-1a3f5b7c9d0e".to_owned());
     for last_sent in [
         None,
-        Some(LastSent::Whole(cloudflare.clone())),
-        Some(LastSent::Partial {
-            reply: cloudflare.clone(),
-            timed_out: true,
-        }),
+        Some(LastSent::Whole(Box::new(cloudflare.clone()))),
+        Some(LastSent::Partial { timed_out: true }),
         Some(LastSent::None { timed_out: false }),
     ] {
         let state = Arc::new(Mutex::new(SearchState::start(
@@ -448,7 +450,7 @@ fn wait_timeout_without_identity() {
         "9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba",
         Timestamp::UNIX_EPOCH,
     )));
-    let error = builder.wait_timeout_state_error(&state, "9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba", None);
+    let error = builder.wait_timeout_state_error(&state, "9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba");
     assert_eq!(error.kind(), PublicErrorKind::SearchWaitTimeout);
 }
 
@@ -763,12 +765,12 @@ fn exchange_lock_poisoned() {
 
 #[tokio::test]
 async fn transport_helper_edges() {
-    let failure = PartialFailure {
-        status: 200,
-        headers: HeaderMap::new(),
-        timed_out: true,
-        cause: Box::new(std::io::Error::other("cause")),
-    };
+    let failure = PartialFailure::new(
+        200,
+        HeaderMap::new(),
+        true,
+        Box::new(std::io::Error::other("cause")),
+    );
     assert!(format!("{failure:?}").contains("PartialFailure"));
     assert!(format!("{failure}").contains("cause"));
     assert!(std::error::Error::source(&failure).is_some());
@@ -783,36 +785,4 @@ async fn transport_helper_edges() {
     if let Ok(request) = request {
         let _ = transport.send(request, Duration::from_secs(1)).await;
     }
-}
-
-#[test]
-fn unused_helpers() {
-    let _ = Contract::get().fill("{op.performSearch}", &HashMap::new());
-    let _ = StepOutcome::Cancelled;
-    let _ = Pass::InProcess;
-    let _ = Coordinates::new(0.0, 0.0);
-    let _ = WebhookFormat::V1;
-    let _ = VirtualClock::new(Timestamp::UNIX_EPOCH, Duration::ZERO);
-    let _ = format!("{}", SAMPLE_WEBHOOK_BODY.len());
-    let _ = crate::conformance::corpus::synthetic_key(1);
-    let _ = crate::conformance::corpus::generated_search(1, 1);
-    let _ = crate::conformance::corpus::base64_decode("AA==");
-    let _ = crate::conformance::corpus::load_vector("valid-v1-1");
-    let _ = crate::conformance::corpus::api_key_of(
-        &serde_json::json!({"client": {"apiKey": "$sandboxKey"}}),
-    );
-    let _ = crate::conformance::corpus::contract_tag();
-    let _ = crate::conformance::corpus::contract_commit();
-    let _ = crate::conformance::corpus::manifest_scenarios();
-    let _ = crate::conformance::corpus::manifest_vectors();
-    let proxy = crate::conformance::mock::MockServer::start;
-    let _ = proxy;
-    let _ = crate::conformance::checks::check_outcome(
-        "",
-        &StepOutcome::Cancelled,
-        None,
-        &serde_json::json!({"cancelled": true}),
-        &[],
-        Contract::get(),
-    );
 }

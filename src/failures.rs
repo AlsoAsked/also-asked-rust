@@ -8,7 +8,6 @@ use crate::json::{JsonValue as Value, Map};
 
 use crate::IdempotencyKey;
 use crate::decode::decode_field_errors;
-use crate::defaults::IDEMPOTENCY_KEY_RETENTION;
 use crate::error::{Error, ErrorFields, ErrorKind};
 use crate::exchange::{Exchange, PendingPost, SharedSearch, lock_state};
 use crate::json::redact;
@@ -82,7 +81,9 @@ fn meta_fields(meta: Option<&ResponseMeta>, fields: &mut ErrorFields) {
 }
 
 fn ceil_seconds(duration: Duration) -> u64 {
-    duration.as_secs()
+    duration
+        .as_secs()
+        .saturating_add(u64::from(duration.subsec_nanos() > 0))
 }
 
 /// The builder of every request error, with the client's API key for redaction.
@@ -293,7 +294,7 @@ impl FailureBuilder<'_> {
         let pending = exchange.ambiguous_post();
         let error = self.response_error(exchange, reply);
         if let Some(pending) = pending {
-            let typed_type = reply.typed().error_type;
+            let typed_type = reply.typed().error_type.clone();
             let proves_no_search = matches!(
                 (reply.status, typed_type.as_deref()),
                 (400, Some("invalid_body"))
@@ -406,7 +407,7 @@ impl FailureBuilder<'_> {
             exchange.attempt_number,
             &identity,
         );
-        let retry_before = TimestampAdd::add(first_sent_at, IDEMPOTENCY_KEY_RETENTION);
+        let retry_before = crate::messages::retry_before(first_sent_at);
         let mut fields = ErrorFields {
             idempotency_key: Some(pending.key.clone()),
             search_inputs: Some(inputs),
@@ -539,13 +540,10 @@ impl FailureBuilder<'_> {
                 Some(crate::exchange::LastSent::Whole(last_reply)) => {
                     Box::new(self.response_error(exchange, last_reply))
                 }
-                Some(crate::exchange::LastSent::Partial { reply, timed_out }) => {
-                    let _ = (reply, timed_out);
-                    Box::new(self.connection_error(exchange, *timed_out, Box::new(DeadlineCause)))
-                }
-                Some(crate::exchange::LastSent::None { timed_out }) => {
-                    Box::new(self.connection_error(exchange, *timed_out, Box::new(DeadlineCause)))
-                }
+                Some(
+                    crate::exchange::LastSent::Partial { timed_out }
+                    | crate::exchange::LastSent::None { timed_out },
+                ) => Box::new(self.connection_error(exchange, *timed_out, Box::new(DeadlineCause))),
                 None => Box::new(DeadlineCause),
             };
             return self.outcome_unknown(exchange, &pending, reply, cause, None);
@@ -608,12 +606,7 @@ impl FailureBuilder<'_> {
     }
 
     /// The error of a wait timeout raised between requests.
-    pub(crate) fn wait_timeout_state_error(
-        &self,
-        state: &SharedSearch,
-        search_id: &str,
-        identity: Option<RequestIdentity>,
-    ) -> Error {
+    pub(crate) fn wait_timeout_state_error(&self, state: &SharedSearch, search_id: &str) -> Error {
         let guard = lock_state(state);
         let key = guard.key.clone();
         let last_search: Option<Search> = guard.last_search.clone();
@@ -622,8 +615,9 @@ impl FailureBuilder<'_> {
             .clone()
             .map(|value| redact_meta(value, self.secret));
         let retry_after = guard.last_retry_after;
-        let identity = identity
-            .or_else(|| guard.last_identity.clone())
+        let identity = guard
+            .last_identity
+            .clone()
             .map(|value| redact_identity(value, self.secret));
         drop(guard);
         let shown_id = redact(search_id, self.secret);
@@ -655,13 +649,3 @@ impl fmt::Display for DeadlineCause {
 }
 
 impl StdError for DeadlineCause {}
-
-struct TimestampAdd;
-
-impl TimestampAdd {
-    fn add(timestamp: jiff::Timestamp, duration: Duration) -> jiff::Timestamp {
-        let seconds = i64::try_from(duration.as_secs()).unwrap_or(86_400);
-        jiff::Timestamp::from_second(timestamp.as_second().saturating_add(seconds))
-            .unwrap_or(timestamp)
-    }
-}

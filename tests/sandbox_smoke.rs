@@ -4,82 +4,39 @@
 //! Without `ALSOASKED_API_KEY` (or `ALSOASKED_SANDBOX_KEY`) it skips, unless `ALSOASKED_SMOKE_RELEASE=1`,
 //! which makes a missing key or a low threshold fail.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alsoasked::{Client, Environment, ErrorKind, IdempotencyKey, Transport};
-use bytes::Bytes;
+use alsoasked::{Client, Environment, ErrorKind};
+
+mod support {
+    use alsoasked::{PartialFailure, Transport};
+    include!("../examples/support/my_http_client.rs");
+}
 
 const MIN_CREDITS: i64 = 40;
 const MIN_RATE_REMAINING: i64 = 40;
 const EXPECTED_ATTEMPTS: usize = 3;
 const TERMS: [&str; 2] = ["alsoasked sandbox smoke", "when to plant broad beans"];
 
-#[derive(Debug)]
-struct CountingTransport {
-    client: reqwest::Client,
-    requests: Arc<AtomicUsize>,
-}
-
-impl Transport for CountingTransport {
-    fn send(
-        &self,
-        request: http::Request<Bytes>,
-        timeout: Duration,
-    ) -> std::pin::Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        http::Response<Bytes>,
-                        Box<dyn std::error::Error + Send + Sync>,
-                    >,
-                > + Send
-                + '_,
-        >,
-    > {
-        Box::pin(async move {
-            self.requests.fetch_add(1, Ordering::Relaxed);
-            let (parts, body) = request.into_parts();
-            let url = reqwest::Url::parse(&parts.uri.to_string())?;
-            let mut built = reqwest::Request::new(parts.method, url);
-            *built.headers_mut() = parts.headers;
-            *built.body_mut() = Some(reqwest::Body::from(body));
-            let response = tokio::time::timeout(timeout, self.client.execute(built))
-                .await
-                .map_err(|_| {
-                    std::io::Error::new(std::io::ErrorKind::TimedOut, "headers timed out")
-                })??;
-            let status = response.status();
-            let headers = response.headers().clone();
-            let raw = response.bytes().await?;
-            let mut out = http::Response::new(raw);
-            *out.status_mut() = status;
-            *out.headers_mut() = headers;
-            Ok(out)
-        })
-    }
-}
-
 fn make_client(
     api_key: &str,
     requests: &Arc<AtomicUsize>,
+    version: &Arc<Mutex<Option<http::Version>>>,
     max_retries: u32,
     max_retry_wait: Duration,
 ) -> Client {
-    let http = reqwest::Client::builder().build();
-    let http = match http {
-        Ok(client) => client,
-        Err(error) => panic!("reqwest client: {error}"),
-    };
+    let http =
+        match support::MyHttpClient::new(Arc::clone(requests), false, Some(Arc::clone(version))) {
+            Ok(client) => client,
+            Err(error) => panic!("reqwest client: {error}"),
+        };
     let built = Client::builder(api_key)
         .environment(Environment::SANDBOX)
         .max_retries(max_retries)
         .max_retry_wait(max_retry_wait)
-        .http_client(CountingTransport {
-            client: http,
-            requests: Arc::clone(requests),
-        })
+        .http_client(http)
         .build();
     match built {
         Ok(client) => client,
@@ -88,6 +45,7 @@ fn make_client(
 }
 
 #[tokio::test]
+#[ignore = "needs ALSOASKED_API_KEY"]
 #[expect(
     clippy::too_many_lines,
     reason = "the smoke suite is one ordered sequence of checks"
@@ -106,15 +64,17 @@ async fn sandbox_smoke_suite() {
     };
     let release = std::env::var("ALSOASKED_SMOKE_RELEASE").as_deref() == Ok("1");
     let requests = Arc::new(AtomicUsize::new(0));
-    let client = make_client(&api_key, &requests, 2, Duration::from_secs(60));
+    let version = Arc::new(Mutex::new(None));
+    let client = make_client(&api_key, &requests, &version, 2, Duration::from_secs(60));
     let account = client.get_account().await.expect("get_account");
     let remaining = account
         .meta
         .rate_limit
         .as_ref()
         .map_or(MIN_RATE_REMAINING, |limit| limit.remaining);
+    let negotiated = version.lock().ok().and_then(|slot| *slot);
     println!(
-        "sandbox account reachable; credits={} rate_remaining={remaining}",
+        "sandbox account reachable; credits={} rate_remaining={remaining} http={negotiated:?}",
         account.credits
     );
     if account.credits < MIN_CREDITS || remaining < MIN_RATE_REMAINING {
@@ -164,6 +124,7 @@ async fn sandbox_smoke_suite() {
     );
 
     requests.store(0, Ordering::Relaxed);
+    let rate_limit_started = std::time::Instant::now();
     let error = client
         .start_search(["[rate_limit]"])
         .await
@@ -174,10 +135,14 @@ async fn sandbox_smoke_suite() {
         EXPECTED_ATTEMPTS,
         "[rate_limit] request count"
     );
+    assert!(
+        rate_limit_started.elapsed() >= Duration::from_secs(8),
+        "[rate_limit] waited too briefly"
+    );
 
     for (retries, wait) in [(0, Duration::from_secs(60)), (2, Duration::ZERO)] {
         let single_requests = Arc::new(AtomicUsize::new(0));
-        let single = make_client(&api_key, &single_requests, retries, wait);
+        let single = make_client(&api_key, &single_requests, &version, retries, wait);
         let error = single
             .start_search(["[rate_limit]"])
             .await
@@ -248,10 +213,4 @@ async fn sandbox_smoke_suite() {
         .expect("slow search completes");
     assert!(waited.is_complete(), "[timeout] eventually completes");
     println!("sandbox smoke suite passed");
-}
-
-#[test]
-fn idempotency_key_round_trips() {
-    let key: IdempotencyKey = "smoke-key".parse().expect("key");
-    assert_eq!(key.as_str(), "smoke-key");
 }

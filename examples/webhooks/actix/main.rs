@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone)]
 struct App {
-    environment: Environment,
+    environment: Option<Environment>,
     signing_key: String,
     queue: mpsc::UnboundedSender<String>,
 }
@@ -22,7 +22,12 @@ fn verify_and_queue(app: &App, headers: &http::HeaderMap, body: &[u8]) -> Status
     match verify_webhook(body, headers, &app.signing_key) {
         Ok(event) => {
             // One signing key signs live and sandbox: ignore the other environment's events.
-            if event.environment.is_some_and(|env| env != app.environment) {
+            if let Some(event_environment) = event.environment
+                && app
+                    .environment
+                    .as_ref()
+                    .is_some_and(|ours| event_environment != *ours)
+            {
                 return StatusCode::OK;
             }
             // Queue the search ID and answer at once; the job deduplicates on event.event_id.
@@ -107,7 +112,7 @@ mod tests {
         let (queue, jobs) = mpsc::unbounded_channel();
         (
             App {
-                environment: Environment::LIVE,
+                environment: Some(Environment::LIVE),
                 signing_key: "0".repeat(96),
                 queue,
             },
@@ -144,7 +149,7 @@ mod tests {
         assert_eq!(verify_and_queue(&app, &empty_headers, b""), StatusCode::OK);
         let (sandbox, mut sandbox_jobs) = state();
         let sandbox_app = App {
-            environment: Environment::SANDBOX,
+            environment: Some(Environment::SANDBOX),
             ..sandbox
         };
         assert_eq!(

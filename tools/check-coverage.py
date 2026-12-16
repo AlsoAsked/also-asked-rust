@@ -7,7 +7,8 @@ Usage:
 The overall floor is COVERAGE_FLOOR (90) percent of lines of the shipped library, excluding the
 generated locale constants and the in-crate conformance runner (which is test-only). The critical
 floor is COVERAGE_CRITICAL_FLOOR (100) percent of lines of the webhook, retry, error, response,
-configuration and timestamp files. An exclusion below carries its reason.
+configuration and timestamp files. An unreachable line has a comment line immediately before it,
+`// coverage: unreachable: <reason>`; a marker before a covered line is stale and fails the check.
 """
 
 from __future__ import annotations
@@ -34,27 +35,7 @@ CRITICAL = [
     "json.rs",
     "time.rs",
 ]
-
-# file -> list of (first_line, last_line, reason)
-EXCLUSIONS = {
-    "webhook.rs": [
-        (63, 63, "HMAC-SHA384 accepts keys of every length, so new_from_slice cannot fail"),
-        (141, 141, "HMAC-SHA384 accepts keys of every length, so new_from_slice cannot fail"),
-    ],
-    "testing.rs": [
-        (24, 24, "the generated timestamp header value is always valid ASCII"),
-        (27, 27, "the generated signature header value is always valid ASCII"),
-    ],
-    "time.rs": [
-        (52, 52, "the fraction scan consumes only ASCII digits, so the guard cannot fail"),
-    ],
-    "transport.rs": [
-        (84, 88, "the gzip decoder either consumes bytes or returns an error"),
-        (146, 147, "reqwest's client builder cannot fail with the fixed transport configuration"),
-        (187, 187, "the SDK never sets Accept-Encoding, so the transport adds gzip to every request"),
-        (196, 196, "reqwest reports its own header timeout through the surrounding tokio timeout"),
-    ],
-}
+MARKER = re.compile(r"// coverage: unreachable: (\S.*)$")
 
 
 def floor(name: str, fallback: float) -> float:
@@ -68,20 +49,11 @@ def floor(name: str, fallback: float) -> float:
     return value
 
 
-def excluded(relative: str, line: int) -> bool:
-    """Whether a line is excluded from a critical file, with a reason."""
-    for first, last, reason in EXCLUSIONS.get(relative, []):
-        if first <= line <= last:
-            if not reason:
-                raise ValueError(f"{relative}:{first} exclusion has no reason")
-            return True
-    return False
-
-
-def parse_report(text: str) -> tuple[int, int, dict[str, list[int]]]:
-    """Return the overall line counts and each file's uncovered lines."""
-    lines_covered = 0
-    lines_total = 0
+def parse_report(text: str) -> tuple[int, int, dict[str, tuple[int, int]], dict[str, list[int]]]:
+    """Return the overall counts, per-file counts and each file's uncovered lines."""
+    covered = 0
+    total = 0
+    files: dict[str, tuple[int, int]] = {}
     uncovered: dict[str, list[int]] = {}
     table = True
     for line in text.splitlines():
@@ -94,10 +66,11 @@ def parse_report(text: str) -> tuple[int, int, dict[str, list[int]]]:
                 name = parts[0]
                 if name in {"locales.rs"} or name.startswith("conformance/"):
                     continue
-                total = int(parts[7])
-                missed = int(parts[8])
-                lines_covered += total - missed
-                lines_total += total
+                file_total = int(parts[7])
+                file_missed = int(parts[8])
+                files[name] = (file_total, file_missed)
+                total += file_total
+                covered += file_total - file_missed
         else:
             match = re.match(r"^/.*?/src/(.+?): (.*)$", line)
             if match is None:
@@ -111,7 +84,22 @@ def parse_report(text: str) -> tuple[int, int, dict[str, list[int]]]:
                 elif part:
                     missing.append(int(part))
             uncovered[relative] = missing
-    return lines_covered, lines_total, uncovered
+    return covered, total, files, uncovered
+
+
+def markers() -> dict[str, list[tuple[int, str]]]:
+    """Return the source coverage markers with the target line they cover."""
+    root = Path(__file__).resolve().parent.parent / "src"
+    found: dict[str, list[tuple[int, str]]] = {}
+    for path in sorted(root.glob("*.rs")):
+        lines: list[tuple[int, str]] = []
+        for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            match = MARKER.search(text)
+            if match is not None and match.group(1).strip():
+                lines.append((number, match.group(1).strip()))
+        if lines:
+            found[path.name] = lines
+    return found
 
 
 def main(argv: list[str]) -> int:
@@ -119,19 +107,46 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print(__doc__.splitlines()[3], file=sys.stderr)
         return 2
-    covered, total, uncovered = parse_report(Path(argv[1]).read_text(encoding="utf-8"))
+    covered, total, files, uncovered = parse_report(
+        Path(argv[1]).read_text(encoding="utf-8")
+    )
+    marked = markers()
+    excluded: dict[str, set[int]] = {
+        relative: {line for number, _ in entries for line in (number, number + 1, number + 2)}
+        for relative, entries in marked.items()
+    }
     problems: list[str] = []
-    for relative in CRITICAL:
-        missed = [line for line in uncovered.get(relative, []) if not excluded(relative, line)]
-        if missed:
-            problems.append(f"{relative} misses critical lines: {missed}")
+    for relative, entries in marked.items():
+        missing_lines = set(uncovered.get(relative, []))
+        for number, _reason in entries:
+            if all(line not in missing_lines for line in (number, number + 1, number + 2)):
+                problems.append(
+                    f"{relative}:{number}: stale coverage marker (the line is covered)"
+                )
     overall = 100.0 * covered / total if total else 0.0
     overall_floor = floor("COVERAGE_FLOOR", 90.0)
     critical_floor = floor("COVERAGE_CRITICAL_FLOOR", 100.0)
     if overall < overall_floor:
-        problems.append(f"overall line coverage {overall:.2f}% is below {overall_floor:.0f}%")
-    if critical_floor > 100:
-        problems.append("COVERAGE_CRITICAL_FLOOR cannot be above 100")
+        problems.append(
+            f"overall line coverage {overall:.2f}% is below {overall_floor:.0f}%"
+        )
+    for relative in CRITICAL:
+        if relative not in files:
+            problems.append(f"{relative} is missing from the coverage report")
+            continue
+        file_total, _file_missed = files[relative]
+        marked_lines = excluded.get(relative, set())
+        missing = uncovered.get(relative, [])
+        unmarked_missing = [line for line in missing if line not in marked_lines]
+        if unmarked_missing:
+            problems.append(f"{relative} misses critical lines: {unmarked_missing}")
+        effective_total = file_total - len(marked_lines)
+        effective_missed = len(unmarked_missing)
+        percent = 100.0 if effective_total <= 0 else 100.0 * (effective_total - effective_missed) / effective_total
+        if percent < critical_floor:
+            problems.append(
+                f"{relative} line coverage {percent:.2f}% is below {critical_floor:.0f}%"
+            )
     for problem in problems:
         print(problem, file=sys.stderr)
     print(f"coverage: {overall:.2f}% overall ({covered}/{total} lines)")

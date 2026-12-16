@@ -1,6 +1,7 @@
 //! Reading HTTP responses: metadata, rate limits, `Retry-After` and the typed error body.
 
 use core::time::Duration;
+use std::sync::OnceLock;
 
 use bytes::Bytes;
 use jiff::Timestamp;
@@ -19,6 +20,7 @@ pub(crate) struct Reply {
     pub headers: http::HeaderMap,
     pub body: Bytes,
     pub arrived_at: Timestamp,
+    pub typed: OnceLock<TypedBody>,
 }
 
 impl Reply {
@@ -61,8 +63,8 @@ impl Reply {
     }
 
     /// The body as an error body: its string `status`, if any, and its object, if any.
-    pub(crate) fn typed(&self) -> TypedBody {
-        typed_body(&self.body)
+    pub(crate) fn typed(&self) -> &TypedBody {
+        self.typed.get_or_init(|| typed_body(&self.body))
     }
 
     /// Whether the status is a 3xx, which the SDK never follows.

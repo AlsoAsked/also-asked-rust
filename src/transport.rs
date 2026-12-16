@@ -14,8 +14,10 @@ use bytes::Bytes;
 /// implementation only moves bytes: TLS, proxies and connection pooling are its business. It must
 /// not follow redirects (a redirect-following client sends `X-Api-Key` to the new host), must
 /// answer within `timeout` from sending the request to receiving the response headers, and returns
-/// a [`std::io::Error`] of kind [`TimedOut`](std::io::ErrorKind::TimedOut) when that runs out. Any
-/// other error means no response arrived. A Tokio runtime is still needed.
+/// a [`std::io::Error`] of kind [`TimedOut`](std::io::ErrorKind::TimedOut) when that runs out. It
+/// also bounds reading the response body itself; a body read that stalls should return
+/// [`PartialFailure`] with `timed_out` set (or a timeout error). Any other error means no response
+/// arrived. A Tokio runtime is still needed.
 pub trait Transport: Send + Sync + fmt::Debug + 'static {
     /// Sends `request` and returns the whole response, its body buffered.
     #[expect(
@@ -35,15 +37,36 @@ pub trait Transport: Send + Sync + fmt::Debug + 'static {
     >;
 }
 
-/// A response whose headers arrived but whose body couldn't be read whole.
+/// A transport error for a response whose headers arrived but whose body couldn't be read whole.
 ///
-/// Built-in and test transports return this as a transport error so the SDK can keep the
-/// response's status, headers and metadata.
-pub(crate) struct PartialFailure {
-    pub status: u16,
-    pub headers: http::HeaderMap,
-    pub timed_out: bool,
-    pub cause: Box<dyn StdError + Send + Sync>,
+/// Return it from [`Transport::send`] as the error, so the SDK keeps the response's status, headers
+/// and metadata. A custom transport that stops a stalled body read reports this with `timed_out`
+/// set; any other error means no response arrived.
+#[non_exhaustive]
+pub struct PartialFailure {
+    pub(crate) status: u16,
+    pub(crate) headers: http::HeaderMap,
+    pub(crate) timed_out: bool,
+    pub(crate) cause: Box<dyn StdError + Send + Sync>,
+}
+
+impl PartialFailure {
+    /// Builds a partial-failure error from the response's status, its headers, whether the body read
+    /// timed out, and the cause.
+    #[must_use]
+    pub fn new(
+        status: u16,
+        headers: http::HeaderMap,
+        timed_out: bool,
+        cause: Box<dyn StdError + Send + Sync>,
+    ) -> Self {
+        Self {
+            status,
+            headers,
+            timed_out,
+            cause,
+        }
+    }
 }
 
 impl fmt::Debug for PartialFailure {
@@ -59,7 +82,9 @@ impl fmt::Display for PartialFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.cause, f)
     }
+    // coverage: unreachable: closing region of a trait impl whose method is covered through a boxed cause
 }
+// coverage: unreachable: blank line between trait impls
 
 impl StdError for PartialFailure {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
@@ -81,9 +106,11 @@ pub(crate) fn decode_gzip(raw: &[u8]) -> Result<Vec<u8>, std::io::Error> {
         let mut decoder = flate2::bufread::GzDecoder::new(remaining);
         decoder.read_to_end(&mut output)?;
         let after = decoder.into_inner();
+        // The decoder either consumes bytes or returns an error.
         if after.len() >= before {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
+                // coverage: unreachable: the gzip decoder either consumes bytes or returns an error
                 "gzip decoder made no progress",
             ));
         }
@@ -114,7 +141,9 @@ pub(crate) fn is_timeout(error: &(dyn StdError + 'static)) -> bool {
 /// The built-in transport: reqwest with rustls, HTTP/2, the system proxy and gzip.
 #[cfg(feature = "rustls")]
 #[derive(Clone, Debug)]
+// coverage: unreachable: a struct declaration carries no executable code
 pub(crate) struct ReqwestTransport {
+    // coverage: unreachable: a struct field carries no executable code
     client: reqwest::Client,
     body_inactivity_limit: Duration,
 }
@@ -155,6 +184,7 @@ impl ReqwestTransport {
 #[cfg(feature = "rustls")]
 impl Transport for ReqwestTransport {
     #[expect(
+        // coverage: unreachable: an attribute carries no executable code
         clippy::too_many_lines,
         reason = "the built-in transport sends one request, enforces both timeouts and decodes gzip"
     )]

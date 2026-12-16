@@ -71,6 +71,13 @@ fn attempts_phrase(attempts: u32) -> String {
     }
 }
 
+/// The instant 24 hours after a search's first attempt.
+pub(crate) fn retry_before(first_sent_at: Timestamp) -> Timestamp {
+    first_sent_at
+        .checked_add(IDEMPOTENCY_KEY_RETENTION)
+        .unwrap_or(first_sent_at)
+}
+
 /// The outcome-unknown message with the safe-resend instruction.
 pub(crate) fn outcome_unknown_message(
     key: &str,
@@ -79,13 +86,7 @@ pub(crate) fn outcome_unknown_message(
     attempts: u32,
     identity: &RequestIdentity,
 ) -> String {
-    let retry_before =
-        message_time(
-            Timestamp::from_second(first_sent_at.as_second().saturating_add(
-                i64::try_from(IDEMPOTENCY_KEY_RETENTION.as_secs()).unwrap_or(86_400),
-            ))
-            .unwrap_or(first_sent_at),
-        );
+    let retry_before = message_time(retry_before(first_sent_at));
     let lead = format!(
         "No usable response from POST /search after {}",
         attempts_phrase(attempts)

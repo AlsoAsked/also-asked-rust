@@ -23,7 +23,10 @@ impl IdempotencyKey {
     /// Generates a random UUID v4 from the operating system's random number generator.
     pub(crate) fn generate() -> Self {
         let mut bytes = [0_u8; 16];
-        while getrandom::fill(&mut bytes).is_err() {}
+        assert!(
+            getrandom::fill(&mut bytes).is_ok(),
+            "the operating system random source failed"
+        );
         bytes[6] = (bytes[6] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         let mut text = String::with_capacity(36);
@@ -92,5 +95,14 @@ impl fmt::Debug for IdempotencyKey {
 impl fmt::Display for IdempotencyKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn idempotency_key_round_trips() {
+        let key: crate::IdempotencyKey = "smoke-key".parse().unwrap_or_else(|_| unreachable!());
+        assert_eq!(key.as_str(), "smoke-key");
     }
 }

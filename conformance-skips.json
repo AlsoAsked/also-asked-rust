@@ -1,6 +1,1 @@
-[
-  {
-    "id": "decoding/timestamp-forms#boundary-max",
-    "reason": "jiff::Timestamp's UTC range ends before 9999-12-31T23:59:59Z; a contract correction is proposed"
-  }
-]
+[]

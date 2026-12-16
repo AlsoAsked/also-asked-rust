@@ -201,14 +201,14 @@ async fn wait_loop(
         }
         if !first_get {
             if wait_bound.expired() || deadline.as_ref().is_some_and(Bound::expired) {
-                return Err(builder(inner).wait_timeout_state_error(&state, &search_id, None));
+                return Err(builder(inner).wait_timeout_state_error(&state, &search_id));
             }
             let bounds = [Some(&wait_bound), deadline.as_ref()];
             let (sleep, cut) = bounded_delay(gap, &bounds);
             let sleep_future = (inner.seams.sleep)(sleep);
             sleep_future.await;
             if cut {
-                return Err(builder(inner).wait_timeout_state_error(&state, &search_id, None));
+                return Err(builder(inner).wait_timeout_state_error(&state, &search_id));
             }
         }
         let key = lock_state(&state).key.clone();

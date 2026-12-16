@@ -62,7 +62,7 @@ pub use models::{
 };
 pub use pager::SearchPager;
 pub use request::{PerformSearchRequest, SearchInputs, StartSearchRequest, WaitForSearchRequest};
-pub use transport::Transport;
+pub use transport::{PartialFailure, Transport};
 #[cfg(feature = "webhooks")]
 pub use webhook::verify_webhook;
 

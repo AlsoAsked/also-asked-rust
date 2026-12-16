@@ -23,6 +23,10 @@ def main() -> int:
     wanted = [arg for arg in args if arg != "--write"]
     names = sorted(path.stem for path in (ROOT / "examples").glob("*.rs"))
     if wanted:
+        unknown = sorted(set(wanted) - set(names))
+        if unknown:
+            print(f"unknown example names: {', '.join(unknown)}", file=sys.stderr)
+            return 1
         names = [name for name in names if name in wanted]
     base, process, directory = start_mock_server()
     failures = 0

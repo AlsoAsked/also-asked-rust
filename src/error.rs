@@ -91,7 +91,8 @@ pub enum ErrorKind {
     /// starts with a UTF-8 byte order mark, or whose `event_id` or `id` isn't a JSON string,
     /// included. Answer 2xx and log it.
     WebhookMalformedBody,
-    /// The webhook body was larger than [`Error::max_body_bytes`]. Answer 413 and log it.
+    /// The webhook body was larger than [`Error::max_body_bytes`]. Answer 413 and log it. The
+    /// raw-bytes form in this crate has no size cap and never produces this kind.
     WebhookBodyTooLarge,
 }
 

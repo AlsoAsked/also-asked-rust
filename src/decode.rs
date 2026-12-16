@@ -252,6 +252,7 @@ pub(crate) fn decode_field_errors(value: Option<&Value>) -> Vec<FieldError> {
 }
 
 /// The `status` of an error body when it's a string, plus the object when it's one.
+#[derive(Clone)]
 pub(crate) struct TypedBody {
     pub error_type: Option<String>,
     pub object: Option<Map>,

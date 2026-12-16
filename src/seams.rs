@@ -78,9 +78,10 @@ impl Seams {
 /// A random value in `[0, 1)` from the operating system's random number generator.
 fn random_unit() -> f64 {
     let mut bytes = [0_u8; 8];
-    while getrandom::fill(&mut bytes).is_err() {}
-    // Use the top 53 bits, so the result is uniform and strictly below 1.
-    let value = u64::from_be_bytes(bytes) >> 11;
-    let number: f64 = value.to_string().parse().unwrap_or(0.0);
-    number / 9_007_199_254_740_992.0
+    assert!(
+        getrandom::fill(&mut bytes).is_ok(),
+        "the operating system random source failed"
+    );
+    // Use 52 random mantissa bits for a uniform value in [0, 1).
+    f64::from_bits(0x3ff0_0000_0000_0000 | (u64::from_be_bytes(bytes) >> 12)) - 1.0
 }

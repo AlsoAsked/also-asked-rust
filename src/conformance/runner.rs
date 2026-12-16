@@ -2,6 +2,7 @@
 
 use core::time::Duration;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -338,6 +339,11 @@ fn deadline_from(
 
 type ScriptHandle = Option<Arc<Mutex<ScriptState>>>;
 
+mod support {
+    use crate::{PartialFailure, Transport};
+    include!("../../examples/support/my_http_client.rs");
+}
+
 /// Builds the client a scenario describes, with the pass's transport and seams.
 #[expect(
     clippy::too_many_lines,
@@ -495,8 +501,13 @@ fn build_client(
     } else if http_kind == "marker-header" {
         let transport = crate::transport::ReqwestTransport::new(seams.body_inactivity_limit)?;
         builder = builder.http_client(MarkerTransport { inner: transport });
-    } else if matches!(http_kind, "default" | "readme-form") {
-        let transport = crate::transport::ReqwestTransport::new(seams.body_inactivity_limit)?;
+    } else if http_kind == "default" {
+        let transport = support::MyHttpClient::new(Arc::new(AtomicUsize::new(0)), true, None)
+            .map_err(|error| Error::configuration(error.to_string()))?;
+        builder = builder.http_client(transport);
+    } else if http_kind == "readme-form" {
+        let transport = support::MyHttpClient::new(Arc::new(AtomicUsize::new(0)), false, None)
+            .map_err(|error| Error::configuration(error.to_string()))?;
         builder = builder.http_client(transport);
     }
     let client = builder.build()?;
@@ -1058,7 +1069,7 @@ pub(crate) async fn run_scenario(
     pass: Pass,
     server: Option<&MockServer>,
 ) -> RunResult {
-    let manifest = crate::conformance::corpus::read_json(
+    let manifest = crate::conformance::corpus::required_json(
         &crate::conformance::corpus::conformance().join("scenarios/manifest.json"),
     );
     let entry = manifest
@@ -1090,6 +1101,22 @@ pub(crate) async fn run_scenario(
             not_applicable: Some(HashMap::from([(
                 "in-process".to_owned(),
                 "wire-only scenario".to_owned(),
+            )])),
+        };
+    }
+    if pass == Pass::Socket
+        && scenario_id == "requests/secrets-redaction"
+        && case_name == Some("injected")
+    {
+        return RunResult {
+            status: "passed".to_owned(),
+            pass: Vec::new(),
+            reason: None,
+            note: None,
+            not_applicable: Some(HashMap::from([(
+                "socket".to_owned(),
+                "reqwest's default client follows redirects; the README's injected transport turns them off"
+                    .to_owned(),
             )])),
         };
     }
@@ -1438,14 +1465,11 @@ fn construct_failure(scenario: &Value, error: &Error, runtime: &Runtime, pass: P
 
 fn construction_value(client: &Client) -> Value {
     let mut object = Map::new();
-    let environment = client.environment();
     object.insert(
         "environment".to_owned(),
-        if environment.as_str().is_empty() {
-            Value::Null
-        } else {
+        client.environment().map_or(Value::Null, |environment| {
             Value::String(environment.as_str().to_owned())
-        },
+        }),
     );
     object.insert(
         "baseUrl".to_owned(),

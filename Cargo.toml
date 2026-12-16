@@ -11,8 +11,9 @@ repository = "https://github.com/AlsoAsked/also-asked-rust"
 license = "MIT"
 keywords = ["alsoasked", "api-client", "people-also-ask", "seo", "serp"]
 categories = ["api-bindings", "web-programming::http-client"]
+exclude = ["/src/conformance/"]
 # Cargo leaves examples/ out of the .crate in any case: examples/Cargo.toml makes it a separate package.
-include = ["/src/**/*.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+include = ["/src/**/*.rs", "/build.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -22,7 +23,7 @@ default = ["rustls", "webhooks"]
 # The futures_core::Stream impl of SearchPager.
 futures-03 = ["dep:futures-core"]
 # The built-in transport: reqwest with rustls (aws-lc-rs), HTTP/2, the system proxy and gzip.
-rustls = ["dep:reqwest"]
+rustls = ["dep:flate2", "dep:reqwest"]
 # verify_webhook and alsoasked::testing.
 webhooks = ["dep:hmac", "dep:sha2"]
 
@@ -31,9 +32,17 @@ webhooks = ["dep:hmac", "dep:sha2"]
 name = "sign_webhook"
 required-features = ["webhooks"]
 
+[[example]]
+name = "verify_webhook"
+required-features = ["webhooks"]
+
+[[example]]
+name = "testing"
+required-features = ["webhooks"]
+
 [dependencies]
 bytes = "1.12.2"
-flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"], optional = true }
 futures-core = { version = "0.3.34", default-features = false, optional = true }
 getrandom = "0.4.3"
 hmac = { version = "0.13.0", default-features = false, optional = true }
@@ -49,7 +58,7 @@ tokio = { version = "1.54.1", default-features = false, features = ["time"] }
 [dependencies.reqwest]
 version = "0.13.5"
 default-features = false
-features = ["gzip", "http2", "rustls", "system-proxy"]
+features = ["http2", "rustls", "system-proxy"]
 optional = true
 
 [dev-dependencies]

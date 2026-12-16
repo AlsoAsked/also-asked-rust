@@ -265,7 +265,7 @@ impl crate::client::Inner {
                 Sent::Whole(reply) => {
                     exchange.record(&reply);
                     exchange.last_response_at = Some(reply.arrived_at);
-                    exchange.last_sent = Some(LastSent::Whole(reply.clone()));
+                    exchange.last_sent = Some(LastSent::Whole(Box::new(reply.clone())));
                     if let Some(state) = exchange.search_state() {
                         lock_state(&state).remember(exchange.identity());
                     }
@@ -280,10 +280,7 @@ impl crate::client::Inner {
                 } => {
                     exchange.record(&reply);
                     exchange.last_response_at = Some(reply.arrived_at);
-                    exchange.last_sent = Some(LastSent::Partial {
-                        reply: reply.clone(),
-                        timed_out,
-                    });
+                    exchange.last_sent = Some(LastSent::Partial { timed_out });
                     if let Some(state) = exchange.search_state() {
                         lock_state(&state).remember(exchange.identity());
                     }
@@ -336,6 +333,7 @@ impl crate::client::Inner {
                     headers,
                     body,
                     arrived_at: (self.seams.now)(),
+                    typed: std::sync::OnceLock::new(),
                 };
                 Sent::Whole(reply)
             }
@@ -346,6 +344,7 @@ impl crate::client::Inner {
                         headers: partial.headers,
                         body: Bytes::new(),
                         arrived_at: (self.seams.now)(),
+                        typed: std::sync::OnceLock::new(),
                     };
                     if (200..300).contains(&partial.status) {
                         Sent::Partial {
@@ -381,7 +380,7 @@ impl crate::client::Inner {
         }
         let builder = self.builder();
         let typed_status = if reply.status >= 300 {
-            reply.typed().error_type
+            reply.typed().error_type.clone()
         } else {
             None
         };
@@ -530,12 +529,11 @@ impl crate::client::Inner {
         let Ok(outcome) = confirmation else {
             return false;
         };
-        outcome
-            .reply
-            .typed()
-            .object
-            .and_then(|object| object.get("deleted").and_then(|value| value.as_bool()))
-            == Some(true)
+        outcome.reply.typed().object.as_ref().and_then(|object| {
+            object
+                .get("deleted")
+                .and_then(crate::json::JsonValue::as_bool)
+        }) == Some(true)
     }
 }
 

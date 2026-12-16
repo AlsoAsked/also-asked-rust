@@ -30,7 +30,7 @@ fn user_agent(suffix: Option<&str>) -> String {
 
 /// The compiler version in the `User-Agent`, or `unknown` when it isn't known.
 fn rustc_version() -> String {
-    option_env!("RUSTC_VERSION").unwrap_or("unknown").to_owned()
+    env!("ALSOASKED_RUSTC_VERSION").to_owned()
 }
 
 /// Checks that an API key is non-empty visible ASCII, never including it in an error.

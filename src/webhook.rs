@@ -60,6 +60,7 @@ fn mac_update(mac: &mut Hmac<Sha384>, raw_body: &[u8], timestamp: &str) {
 /// The lowercase hex HMAC-SHA384 over `body . timestamp`, with the key's characters as bytes.
 pub(crate) fn signature_hex(raw_body: &[u8], signing_key: &str, timestamp: &str) -> String {
     let Ok(mut mac) = Hmac::<Sha384>::new_from_slice(signing_key.as_bytes()) else {
+        // coverage: unreachable: HMAC accepts keys of every length, so new_from_slice cannot fail
         return String::new();
     };
     mac_update(&mut mac, raw_body, timestamp);
@@ -174,6 +175,17 @@ pub(crate) fn verify_webhook_at(
     }
 }
 
+/// # Examples
+///
+/// ```no_run
+/// use alsoasked::verify_webhook;
+/// # fn main() -> Result<(), alsoasked::Error> {
+/// let headers = http::HeaderMap::new();
+/// let event = verify_webhook(b"{}", &headers, "a-test-signing-key")?;
+/// # let _ = event;
+/// # Ok(())
+/// # }
+/// ```
 /// Verifies a webhook request, then parses its body.
 ///
 /// Pass the raw body bytes exactly as received, never a parsed and re-serialised body, the

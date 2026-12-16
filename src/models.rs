@@ -59,6 +59,16 @@ pub struct Search {
 }
 
 impl Search {
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Search;
+    /// # fn main() -> Result<(), serde_json::Error> {
+    /// let search: Search = serde_json::from_str(r#"{"id":"x","status":"success"}"#)?;
+    /// assert!(search.is_complete());
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Returns whether the search has finished: its status is `success`, `no_results` or `error`,
     /// or a status this SDK version doesn't know arrived with its queries. `queueing`, `pending`,
     /// `running` and `fetching` are never complete, even with queries.
@@ -77,6 +87,18 @@ impl Search {
         self.deleted
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Search;
+    /// # fn main() -> Result<(), serde_json::Error> {
+    /// let search: Search = serde_json::from_str(r#"{"id":"x"}"#)?;
+    /// for result in search.results_depth_first() {
+    ///     println!("{}", result.question);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Returns every result of every query in pre-order: each question, then its child questions.
     #[must_use]
     pub fn results_depth_first(&self) -> Vec<&SearchResult> {
@@ -239,6 +261,13 @@ pub struct Query {
 }
 
 impl Query {
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::QueryStatus;
+    /// let status = QueryStatus::from("success");
+    /// # let _ = status;
+    /// ```
     /// Returns whether the term was searched successfully. Its `results` can still be empty.
     #[must_use]
     pub fn is_success(&self) -> bool {

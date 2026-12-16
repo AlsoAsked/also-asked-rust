@@ -30,6 +30,18 @@ pub struct Client {
 }
 
 impl Client {
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::new("aa-sandbox-...")?;
+    /// let account = client.get_account().await?;
+    /// # let _ = account;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Creates a client for an API key. The key's prefix picks the API: `aa-live-` the live API,
     /// `aa-sandbox-` the sandbox.
     ///
@@ -42,6 +54,18 @@ impl Client {
         Self::builder(api_key).build()
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let account = client.get_account().await?;
+    /// # let _ = account;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Creates a client from `ALSOASKED_API_KEY`, and `ALSOASKED_BASE_URL` when it is set and not
     /// empty. Neither is trimmed: the base URL rules of [`ClientBuilder::base_url`] apply.
     ///
@@ -70,6 +94,18 @@ impl Client {
         builder.build()
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::builder("aa-sandbox-...").max_retries(0).build()?;
+    /// let account = client.get_account().await?;
+    /// # let _ = account;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Starts a [`ClientBuilder`] for an API key, to set the client options.
     pub fn builder(api_key: &str) -> ClientBuilder {
         ClientBuilder {
@@ -85,16 +121,25 @@ impl Client {
         }
     }
 
-    /// Returns the API this client calls: live or sandbox.
+    /// Returns the API this client calls: live or sandbox, or `None` when a custom base URL was
+    /// given with a key whose prefix names neither.
     #[must_use]
-    pub fn environment(&self) -> Environment {
-        self.inner
-            .config
-            .environment
-            .clone()
-            .unwrap_or_else(|| Environment::from(""))
+    pub fn environment(&self) -> Option<Environment> {
+        self.inner.config.environment.clone()
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let account = client.get_account().await?;
+    /// println!("{} credits", account.credits);
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Gets the account the API key belongs to, with its credits.
     ///
     /// # Errors
@@ -108,6 +153,18 @@ impl Client {
         operations::get_account(&self.inner).await
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let page = client.list_searches(Some(1), Some(10)).await?;
+    /// # let _ = page;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Lists one page of the search history, newest first. Sends only what is set: the server
     /// defaults are page 1 and a count of 10 (1 to 100).
     ///
@@ -126,6 +183,18 @@ impl Client {
         operations::list_page(&self.inner, page, count).await
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let search = client.get_search("9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba").await?;
+    /// # let _ = search;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Gets a search by its ID.
     ///
     /// # Errors
@@ -141,6 +210,18 @@ impl Client {
         operations::get_search(&self.inner, search_id).await
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let meta = client.delete_search("9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba").await?;
+    /// # let _ = meta;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Deletes a search from the search history and returns the response's metadata.
     ///
     /// # Errors
@@ -156,6 +237,18 @@ impl Client {
         operations::delete_search(&self.inner, search_id).await
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let search = client.perform_search(["When to plant out broad beans?"]).await?;
+    /// # let _ = search;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Performs a search and waits until it is complete.
     ///
     /// Costs one credit per unique term without stored results at depth 1 or 2, and four at depth
@@ -189,6 +282,18 @@ impl Client {
         PerformSearchRequest::new(self.clone(), terms.into_iter().map(Into::into).collect())
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let search = client.start_search(["When to plant out broad beans?"]).await?;
+    /// # let _ = search;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Starts a search and returns at once, before it is complete; get the outcome from a webhook
     /// or [`Client::wait_for_search`].
     ///
@@ -215,6 +320,18 @@ impl Client {
         StartSearchRequest::new(self.clone(), terms.into_iter().map(Into::into).collect())
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let search = client.wait_for_search("9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba").await?;
+    /// # let _ = search;
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Waits for an existing search to complete, polling it.
     ///
     /// Polls 5, 15, 35 and 75 seconds after the call starts, then every 60 seconds, until the
@@ -226,6 +343,20 @@ impl Client {
         WaitForSearchRequest::new(self.clone(), search_id.to_owned())
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// let mut pager = client.iterate_searches(Some(1), Some(100));
+    /// while let Some(summary) = pager.try_next().await? {
+    ///     println!("{}", summary.id);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
     /// Iterates over the whole search history, newest first, including deleted searches.
     ///
     /// Requests `count` searches per page (100 unless set), from `page` (1 unless set), skipping
@@ -235,6 +366,15 @@ impl Client {
         SearchPager::new(self.clone(), page, count)
     }
 
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::Client;
+    /// let client = Client::new("aa-sandbox-...")?;
+    /// let key = client.new_idempotency_key();
+    /// println!("{}", key.as_str());
+    /// # Ok::<(), alsoasked::Error>(())
+    /// ```
     /// Creates a new idempotency key (a random UUID v4) to store before calling
     /// [`Client::perform_search`] or [`Client::start_search`].
     #[must_use]
