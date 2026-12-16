@@ -33,6 +33,8 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
     timeout-minutes: 15
+    env:
+      MISE_TOOLS: actionlint cargo-deny rumdl shellcheck tombi typos vale zizmor
     steps:
       # BEGIN template: checkout
       - name: Check out
@@ -57,11 +59,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Lint
         env:
@@ -96,11 +96,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Test
         env:
@@ -135,11 +133,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Fetch the conformance tags
         run: git -C conformance fetch --quiet --depth=1 origin 'refs/tags/contract-*:refs/tags/contract-*'
@@ -163,6 +159,8 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
     timeout-minutes: 15
+    env:
+      MISE_TOOLS: github:taiki-e/cargo-llvm-cov
     steps:
       # BEGIN template: checkout
       - name: Check out
@@ -187,11 +185,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Coverage floors
         env:
@@ -202,6 +198,8 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
     timeout-minutes: 15
+    env:
+      MISE_TOOLS: github:taiki-e/cargo-hack
     steps:
       # BEGIN template: checkout
       - name: Check out
@@ -226,11 +224,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Every feature combination
         env:
@@ -265,11 +261,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Tests and feature build on the MSRV
         env:
@@ -304,11 +298,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Lowest dependency versions, then tests on stable
         env:
@@ -343,11 +335,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Names check against the conformance names table
         env:
@@ -382,11 +372,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Build, lint and run the examples and webhook handlers
         env:
@@ -421,11 +409,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Publish dry run (nothing is uploaded)
         env:
@@ -460,11 +446,9 @@ jobs:
       # END template: install-mise
       # BEGIN template: install-tools
       - name: Install tools
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          MISE_LOCKED_VERIFY_PROVENANCE: "true"
-          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-        run: mise install --locked
+        uses: ./.github/actions/install-tools  # zizmor: ignore[self-repository] actionlint rejects the $/ form
+        with:
+          tools: ${{ env.MISE_TOOLS }}
       # END template: install-tools
       - name: Packaging test on the MSRV
         env:
