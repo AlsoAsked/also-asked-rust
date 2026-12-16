@@ -133,6 +133,8 @@ jobs:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise install --locked
       # END template: install-tools
+      - name: Fetch the conformance tags
+        run: git -C conformance fetch --quiet --depth=1 origin 'refs/tags/contract-*:refs/tags/contract-*'
       # BEGIN template: mock-server
       - name: Start the mock server
         run: |
