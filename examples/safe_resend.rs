@@ -2,7 +2,7 @@
 //!
 //! Run it with `ALSOASKED_API_KEY` set to a sandbox key: `cargo run --example safe_resend`.
 
-// snippet:start safe_resend op.performSearch
+// snippet:start safe_resend op.performSearch helper.resend
 use alsoasked::{Client, ErrorKind};
 
 #[tokio::main]
@@ -34,26 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 return Err(error.into());
             }
-            let mut request = client.perform_search(inputs.terms.clone());
-            if let Some(language) = &inputs.language {
-                request = request.language(language.clone());
-            }
-            if let Some(region) = &inputs.region {
-                request = request.region(region.clone());
-            }
-            if let Some(depth) = inputs.depth {
-                request = request.depth(depth);
-            }
-            if let Some(fresh) = inputs.fresh {
-                request = request.fresh(fresh);
-            }
-            if let Some(notify) = inputs.notify_webhooks {
-                request = request.notify_webhooks(notify);
-            }
-            if let Some(coordinates) = inputs.coordinates {
-                request = request.coordinates(coordinates);
-            }
-            request.idempotency_key(key.clone()).await?
+            client.resend(inputs, key.clone()).await?
         }
         Err(error) => return Err(error.into()),
     };

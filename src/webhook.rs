@@ -143,6 +143,15 @@ pub(crate) fn verify_webhook_at(
             "The webhook signature header isn't 96 hexadecimal characters.",
         ));
     }
+    let timestamp_seconds: i128 = timestamp.parse::<u64>().map_or(0, i128::from);
+    let tolerance_nanos = i128::from(WEBHOOK_TOLERANCE.as_secs()) * 1_000_000_000;
+    let difference = now.as_nanosecond() - timestamp_seconds * 1_000_000_000;
+    if difference.abs() > tolerance_nanos {
+        return Err(verification_error(
+            WebhookVerificationReason::TimestampOutsideTolerance,
+            "The webhook timestamp is more than 300 seconds old or ahead.",
+        ));
+    }
     let expected = decode_signature(&signature);
     let mut mac = hmac(signing_key);
     mac_update(&mut mac, raw_body, &timestamp);
@@ -155,15 +164,6 @@ pub(crate) fn verify_webhook_at(
         return Err(verification_error(
             WebhookVerificationReason::SignatureMismatch,
             message,
-        ));
-    }
-    let timestamp_seconds: i128 = timestamp.parse::<u64>().map_or(0, i128::from);
-    let tolerance_nanos = i128::from(WEBHOOK_TOLERANCE.as_secs()) * 1_000_000_000;
-    let difference = now.as_nanosecond() - timestamp_seconds * 1_000_000_000;
-    if difference.abs() > tolerance_nanos {
-        return Err(verification_error(
-            WebhookVerificationReason::TimestampOutsideTolerance,
-            "The webhook is authentic but its timestamp is more than 300 seconds old or ahead.",
         ));
     }
     match decode_webhook(raw_body) {
@@ -199,8 +199,8 @@ pub(crate) fn verify_webhook_at(
 /// `search.id`, never the raw request: the signature is valid for 300 seconds.
 ///
 /// The checks run in a fixed order: both headers are present, the timestamp is well-formed, the
-/// signature is well-formed, the signature matches, the timestamp is within 300 seconds of the
-/// local clock, then the body parses. A header value is trimmed of spaces and tabs, and one that is
+/// signature is well-formed, the timestamp is within 300 seconds of the local clock, the signature
+/// matches, then the body parses. A header value is trimmed of spaces and tabs, and one that is
 /// then empty counts as missing.
 ///
 /// # Errors

@@ -326,9 +326,10 @@ async fn main() -> Result<(), alsoasked::Error> {
 
 A key works for 24 hours, and the terms (in the same order) and the options must be the same each time. Store
 `key.as_str()` with the work and read it back with `.parse::<IdempotencyKey>()`. If a call fails with
-`SearchOutcomeUnknown`, the error carries the same key and the inputs: resend with those terms, options and key
-before `error.retry_before()`. [`examples/safe_resend.rs`](https://github.com/AlsoAsked/also-asked-rust/blob/main/examples/safe_resend.rs)
-shows the whole flow.
+`SearchOutcomeUnknown`, the error carries the same key and the inputs: call `client.resend(inputs, key)` with
+`error.search_inputs()` and `error.idempotency_key()` before `error.retry_before()`.
+[`examples/safe_resend.rs`](https://github.com/AlsoAsked/also-asked-rust/blob/main/examples/safe_resend.rs) shows the
+whole flow.
 
 ## Configuration
 

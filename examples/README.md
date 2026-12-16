@@ -18,7 +18,7 @@ Each core example is one file in this directory and runs against the API (or the
 | `configuration.rs` | `Client::builder()` options. |
 | `handle_errors.rs` | An arm for every error kind, with request IDs. |
 | `catch_errors.rs` | The handful of error kinds most callers handle. |
-| `safe_resend.rs` | Resending after `SearchOutcomeUnknown` with the same key. |
+| `safe_resend.rs` | Resending after `SearchOutcomeUnknown` with `Client::resend`. |
 | `retry_loop.rs` | A caller-owned retry loop with one key. |
 | `rate_limits.rs` | Waiting out a short 429 and reading the rate limit. |
 | `timeouts_and_cancellation.rs` | `request_timeout`, a deadline, and the key after a timeout. |

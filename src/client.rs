@@ -6,7 +6,9 @@ use std::sync::Arc;
 use crate::config::{Config, ConfigOptions, Logger, make_config};
 use crate::operations;
 use crate::pager::SearchPager;
-use crate::request::{PerformSearchRequest, StartSearchRequest, WaitForSearchRequest};
+use crate::request::{
+    PerformSearchRequest, SearchInputs, StartSearchRequest, WaitForSearchRequest,
+};
 use crate::seams::Seams;
 use crate::transport::Transport;
 use crate::{Account, Environment, Error, IdempotencyKey, ResponseMeta, Search, SearchPage};
@@ -344,6 +346,42 @@ impl Client {
         T: Into<String>,
     {
         PerformSearchRequest::new(self.clone(), terms.into_iter().map(Into::into).collect())
+    }
+
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use alsoasked::{Client, ErrorKind};
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// match client.perform_search(["When to plant out broad beans?"]).await {
+    ///     Ok(search) => println!("{}", search.id),
+    ///     Err(error) if error.kind() == ErrorKind::SearchOutcomeUnknown => {
+    ///         let inputs = error.search_inputs().expect("the error carries the inputs");
+    ///         let key = error
+    ///             .idempotency_key()
+    ///             .expect("the error carries the key")
+    ///             .clone();
+    ///         let search = client.resend(inputs, key).await?;
+    ///         println!("{}", search.id);
+    ///     }
+    ///     Err(error) => return Err(error),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    /// Builds a [`PerformSearchRequest`] that resends the search the given inputs describe with
+    /// `idempotency_key`, copying every input so a safe resend can't drop one. Pass
+    /// [`Error::search_inputs`] and [`Error::idempotency_key`] from a
+    /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown) error before
+    /// [`Error::retry_before`].
+    pub fn resend(
+        &self,
+        inputs: &SearchInputs,
+        idempotency_key: IdempotencyKey,
+    ) -> PerformSearchRequest {
+        PerformSearchRequest::resend(self.clone(), inputs.clone(), idempotency_key)
     }
 
     /// # Examples

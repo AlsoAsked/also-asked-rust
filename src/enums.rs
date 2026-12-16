@@ -222,7 +222,8 @@ impl Serialize for WebhookFormat {
 
 /// Why [`verify_webhook`](crate::verify_webhook) refused a webhook request (`Error::reason`).
 ///
-/// Answer every reason with 401. The checks run in this order: headers, signature, tolerance.
+/// Answer every reason with 401. The checks run in this order: headers, timestamp format, signature
+/// format, tolerance, signature, JSON.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WebhookVerificationReason {
@@ -235,8 +236,7 @@ pub enum WebhookVerificationReason {
     /// `signature_mismatch`: the signature doesn't match; most often the body was parsed and
     /// serialised again.
     SignatureMismatch,
-    /// `timestamp_outside_tolerance`: authentic, but more than 300 seconds from now, in either
-    /// direction.
+    /// `timestamp_outside_tolerance`: more than 300 seconds from now, in either direction.
     TimestampOutsideTolerance,
 }
 

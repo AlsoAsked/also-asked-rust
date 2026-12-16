@@ -11,7 +11,9 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 - Initial release.
 - A `logger` client option for request diagnostics.
 - Per-call `with_request_timeout`, `with_max_retries` and `with_max_retry_wait` overrides on `Client`.
+- `Client::resend` rebuilds a `perform_search` request from a `SearchOutcomeUnknown` error's inputs and key.
 
 ### Changed
 
 - The README's testing section recommends wiremock with `base_url` instead of a custom `Transport`.
+- Webhook verification checks the timestamp window before the signature.

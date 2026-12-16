@@ -142,6 +142,16 @@ impl PerformSearchRequest {
         }
     }
 
+    pub(crate) fn resend(client: Client, inputs: SearchInputs, key: IdempotencyKey) -> Self {
+        Self {
+            client,
+            inputs,
+            key,
+            wait_timeout: None,
+            deadline: None,
+        }
+    }
+
     /// Bounds the wait for the search to complete, from the start of the call, including reading
     /// the final body. Defaults to 20 minutes. Once the search ID is known, a wait that runs out
     /// fails with [`ErrorKind::SearchWaitTimeout`](crate::ErrorKind::SearchWaitTimeout); before
@@ -307,5 +317,47 @@ impl fmt::Debug for WaitForSearchRequest {
             .field("wait_timeout", &self.wait_timeout)
             .field("deadline", &self.deadline)
             .finish()
+    }
+}
+
+#[cfg(all(test, feature = "rustls"))]
+mod tests {
+    use super::SearchInputs;
+    use crate::{Client, Coordinates, IdempotencyKey, Language, Region};
+
+    #[test]
+    fn resend_copies_every_input_and_sets_the_key() {
+        let client = Client::builder("aa-sandbox-key")
+            .build()
+            .unwrap_or_else(|error| panic!("client: {error}"));
+        let inputs = SearchInputs {
+            terms: vec!["one".to_owned(), "two".to_owned()],
+            language: Some(Language::FR),
+            region: Some(Region::GB),
+            depth: Some(3),
+            fresh: Some(true),
+            notify_webhooks: Some(false),
+            coordinates: Some(Coordinates::new(51.5, -0.12)),
+        };
+        let key: IdempotencyKey = "resend-key"
+            .parse()
+            .unwrap_or_else(|_| unreachable!("valid key"));
+        let request = client.resend(&inputs, key.clone());
+        assert_eq!(request.inputs.terms, inputs.terms);
+        assert_eq!(request.inputs.language, inputs.language);
+        assert_eq!(request.inputs.region, inputs.region);
+        assert_eq!(request.inputs.depth, inputs.depth);
+        assert_eq!(request.inputs.fresh, inputs.fresh);
+        assert_eq!(request.inputs.notify_webhooks, inputs.notify_webhooks);
+        assert_eq!(
+            request
+                .inputs
+                .coordinates
+                .map(|coordinates| (coordinates.latitude, coordinates.longitude)),
+            Some((51.5, -0.12))
+        );
+        assert_eq!(request.key, key);
+        assert!(request.wait_timeout.is_none());
+        assert!(request.deadline.is_none());
     }
 }
