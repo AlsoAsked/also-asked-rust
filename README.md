@@ -79,8 +79,7 @@ Search          id, status, depth, language, region, created_at
 | `get_account()` | Get the account, its plan and the credits left. |
 | `verify_webhook(raw_body, headers, signing_key)` | Check a webhook request is from AlsoAsked and read its event. |
 
-Every method and every field has a doc comment, so your editor (or your coding assistant) shows the details where you
-need them.
+Every method and field has a doc comment.
 
 ## Search options
 
@@ -237,16 +236,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- The signing key is `ALSOASKED_WEBHOOK_SIGNING_KEY`, read here when the app starts.
-- Pass the raw body (the `Bytes` extractor), verify inside the request handler, answer with a 2xx within 30 seconds,
-  and do the work in a queued job.
-- Events can arrive when a search is created, when it starts and when it finishes, and one can be delivered more than
-  once. Deduplicate on `event.event_id`, and let the job check `is_complete()` on the search it fetches.
+- Pass the raw body to `verify_webhook()` inside the request handler, answer with a 2xx within 30 seconds, and do the
+  work in a queued job.
 - One signing key signs live and sandbox events, so the handler ignores the events of the other environment.
-- An event carries the whole search, so a large search is a large request: about 250 MB for 1,000 terms at depth 3.
-  axum refuses a body over `DefaultBodyLimit` (2 MB by default) before your code runs. The handler raises it to 1 GiB
-  with `.layer(DefaultBodyLimit::max(1 << 30))`. Or set `.notify_webhooks(false)` for large searches and collect them
-  with `get_search()`.
+- A delivery can arrive more than once: deduplicate on `event.event_id`.
 
 The handler is in the examples as
 [`webhooks/axum`](https://github.com/AlsoAsked/also-asked-rust/tree/main/examples/webhooks/axum).
@@ -292,18 +285,15 @@ async fn main() -> Result<(), alsoasked::Error> {
 |---|---|
 | `Authentication`, `InsufficientPlan`, `InsufficientCredits`, `Validation`, `NotFound`, `RateLimit`, `Server`, `Api` | The API answered with an error; `error.status_code()` has the HTTP status. `Api` is a response with no kind of its own. |
 | `ApiConnection`, `ApiTimeout` | No response arrived. |
-| `SearchOutcomeUnknown` | A search was sent but no answer came back, so it may exist. See the next section. |
+| `SearchOutcomeUnknown` | A search was sent but no answer came back, so it may exist. See [Retrying without paying twice](#retrying-without-paying-twice). |
 | `SearchWaitTimeout` | The search is still running. Carry on with `wait_for_search()` and `error.search_id()`. |
 | `Configuration`, `InvalidArgument` | The key, an option or an argument is wrong; nothing was sent. |
 
 [`examples/handle_errors.rs`](https://github.com/AlsoAsked/also-asked-rust/blob/main/examples/handle_errors.rs) has an
 arm for every kind.
 
-The SDK already retries connection failures, 5xx responses and short rate-limit waits, twice by default. The rate limit
-is 200 requests per rolling 5 minutes, per API key and per IP address. Every error has `is_retryable()` and, for
-support, `request_id()`. An error from `perform_search()` after the search exists, such as a failed poll, is never
-retryable: its message says to call `wait_for_search()` with `error.search_id()` and not to perform the search again.
-The exception is `NotFound`, because the search is gone: it is not retryable either, and its message has no such advice.
+The SDK retries connection failures, 5xx responses and short rate-limit waits twice by default. Every error has
+`is_retryable()` and `request_id()`.
 
 ## Retrying without paying twice
 
@@ -334,103 +324,16 @@ async fn main() -> Result<(), alsoasked::Error> {
 }
 ```
 
-A key works for 24 hours, and the terms (in the same order) and the options must be the same each time. To keep a key
-with the work, store `key.as_str()` and read it back with `.parse::<IdempotencyKey>()`. If you didn't pass a key and
-get a `SearchOutcomeUnknown` error, the error has the key the SDK generated: send the same search again with
-`error.idempotency_key()` rather than starting a new one.
-
-If you let the error reach your caller, catch `SearchOutcomeUnknown` and resend the same terms, options and key
-before `error.retry_before()`:
-
-<!-- snippet: safe_resend -->
-```rust
-use alsoasked::{Client, ErrorKind};
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let api_key = std::env::var("ALSOASKED_API_KEY")?;
-    let mut builder = Client::builder(&api_key);
-    if let Ok(base_url) = std::env::var("ALSOASKED_BASE_URL")
-        && !base_url.is_empty()
-    {
-        builder = builder.base_url(&base_url);
-    }
-    // Production: leave max_retries at its default; 0 shows the unknown outcome at once.
-    let client = builder.max_retries(0).build()?;
-    let terms = ["When to plant out broad beans?"];
-
-    let search = match client.perform_search(terms).await {
-        Ok(search) => search,
-        Err(error) if error.kind() == ErrorKind::SearchOutcomeUnknown => {
-            println!("Outcome unknown; resending with the same key");
-            let inputs = error
-                .search_inputs()
-                .ok_or_else(|| std::io::Error::other("the error didn't carry the search inputs"))?;
-            let key = error
-                .idempotency_key()
-                .ok_or_else(|| std::io::Error::other("the error didn't carry the key"))?;
-            if error
-                .retry_before()
-                .is_some_and(|when| when < jiff::Timestamp::now())
-            {
-                return Err(error.into());
-            }
-            let mut request = client.perform_search(inputs.terms.clone());
-            if let Some(language) = &inputs.language {
-                request = request.language(language.clone());
-            }
-            if let Some(region) = &inputs.region {
-                request = request.region(region.clone());
-            }
-            if let Some(depth) = inputs.depth {
-                request = request.depth(depth);
-            }
-            if let Some(fresh) = inputs.fresh {
-                request = request.fresh(fresh);
-            }
-            if let Some(notify) = inputs.notify_webhooks {
-                request = request.notify_webhooks(notify);
-            }
-            if let Some(coordinates) = inputs.coordinates {
-                request = request.coordinates(coordinates);
-            }
-            request.idempotency_key(key.clone()).await?
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let status = search.status.as_ref().map_or("unknown", |s| s.as_str());
-    println!("Search {}: {}", search.id, status);
-    Ok(())
-}
-```
+A key works for 24 hours, and the terms (in the same order) and the options must be the same each time. Store
+`key.as_str()` with the work and read it back with `.parse::<IdempotencyKey>()`. If a call fails with
+`SearchOutcomeUnknown`, the error carries the same key and the inputs: resend with those terms, options and key
+before `error.retry_before()`. [`examples/safe_resend.rs`](https://github.com/AlsoAsked/also-asked-rust/blob/main/examples/safe_resend.rs)
+shows the whole flow.
 
 ## Configuration
 
 `Client::builder(api_key)` takes these as methods, then `build()` creates the client. `Client::from_env()` and
 `Client::new(api_key)` use the defaults. Durations are `std::time::Duration`.
-
-<!-- snippet: configuration -->
-```rust
-use alsoasked::{Client, Environment};
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let api_key = std::env::var("ALSOASKED_API_KEY")?;
-    let mut builder = Client::builder(&api_key).environment(Environment::SANDBOX);
-    if let Ok(base_url) = std::env::var("ALSOASKED_BASE_URL")
-        && !base_url.is_empty()
-    {
-        builder = builder.base_url(&base_url);
-    }
-    let client = builder
-        // Production: leave max_retries at its default. 0 turns the client's retries off, so CI
-        // sees errors at once.
-        .max_retries(0)
-        .build()?;
-    println!("Credits: {}", client.get_account().await?.credits);
-    Ok(())
-}
-```
 
 | Option | Default | What it does |
 |---|---|---|
@@ -442,21 +345,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
 
-Proxy and CA trust come from the built-in reqwest transport's defaults: its `system-proxy` feature reads the
-environment's `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` settings. On Linux TLS uses the system CA bundle, so a
-`FROM scratch` or other minimal image needs the `ca-certificates` package. The SDK configures neither; pass your own
-`Transport` to change them. SOCKS proxy URLs are not supported. The conformance proxy wire case records whether the
-stack used `HTTPS_PROXY`; it is not a requirement.
-
-`perform_search()`, `start_search()` and `wait_for_search()` also take `.deadline()`, a `std::time::Instant` that
-bounds the whole call, retries included; bound any other call with `tokio::time::timeout`. `perform_search()` and
-`wait_for_search()` take `.wait_timeout()`, 20 minutes by default.
+`perform_search()`, `start_search()` and `wait_for_search()` take `.deadline()`, and `perform_search()` and
+`wait_for_search()` take `.wait_timeout()`.
 
 ## Testing
 
-Use a sandbox key and `.environment(Environment::SANDBOX)`, so a test can never spend live credits. To test without
-the network, pass a mock `Transport` as `http_client`. To test your webhook handler,
-`testing::sign_webhook_for_testing()` signs a sample body the way AlsoAsked does:
+Use a sandbox key and `.environment(Environment::SANDBOX)`, so a test can never spend live credits.
+
+To test without the network, serve canned responses from a local HTTP server and point the client at it with
+`base_url`; [wiremock](https://crates.io/crates/wiremock) is the usual choice. A custom `Transport` is for changing
+the HTTP stack (TLS, proxy, connection pool), not for mocking.
+
+To test your webhook handler, `testing::sign_webhook_for_testing()` signs a sample body the way AlsoAsked does:
 
 <!-- snippet: sign_webhook -->
 ```rust

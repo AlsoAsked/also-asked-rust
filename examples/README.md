@@ -1,6 +1,6 @@
 # Examples
 
-Each core example is one file in this directory and runs against the API (or the conformance mock server):
+Each core example is one file in this directory and runs against the API (or the local mock server):
 
 | Example | Shows |
 |---|---|
@@ -36,7 +36,7 @@ Run a core example with `ALSOASKED_API_KEY` set to a sandbox key:
 cargo run --example quickstart
 ```
 
-The expected output of every example against the conformance mock server is in `expected/`. The framework webhook
+The expected output of every example against the mock server is in `expected/`. The framework webhook
 handlers live in the unpublished `examples/` crate with its own lockfile: `webhooks/axum/main.rs` (the README handler)
 and `webhooks/actix/main.rs`. Build and test that crate with:
 
@@ -45,4 +45,5 @@ cargo build --manifest-path examples/Cargo.toml --bins
 cargo test --manifest-path examples/Cargo.toml --bins
 ```
 
-Run the core examples and the webhook handlers against the mock server with `mise run examples`.
+Run the core examples and the README axum handler against the mock server with `mise run examples`. The actix-web
+handler is advisory: its mock-delivery check runs with `python3 tools/run_handlers.py actix`.
