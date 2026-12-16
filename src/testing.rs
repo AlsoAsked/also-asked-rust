@@ -29,11 +29,13 @@ pub fn sign_webhook_for_testing(
     let mut headers = http::HeaderMap::new();
     if let Ok(value) = http::HeaderValue::from_str(&timestamp_text) {
         headers.insert("X-AlsoAsked-Timestamp", value);
-        // coverage: unreachable: the generated timestamp is valid ASCII
+        // Note: the generated timestamp is valid ASCII
+        // coverage: unreachable: the generated timestamp and signature are valid ASCII header values
     }
     if let Ok(value) = http::HeaderValue::from_str(&signature) {
         headers.insert("X-AlsoAsked-Signature", value);
-        // coverage: unreachable: the generated signature is valid ASCII
+        // Note: the generated signature is valid ASCII
+        // coverage: unreachable: the generated timestamp and signature are valid ASCII header values
     }
     headers
 }

@@ -96,7 +96,7 @@ def markers() -> dict[str, list[tuple[int, str]]]:
         for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = MARKER.search(text)
             if match is not None and match.group(1).strip():
-                lines.append((number, match.group(1).strip()))
+                lines.append((number + 1, match.group(1).strip()))
         if lines:
             found[path.name] = lines
     return found
@@ -112,14 +112,14 @@ def main(argv: list[str]) -> int:
     )
     marked = markers()
     excluded: dict[str, set[int]] = {
-        relative: {line for number, _ in entries for line in (number, number + 1, number + 2)}
+        relative: {line for number, _ in entries for line in (number - 1, number)}
         for relative, entries in marked.items()
     }
     problems: list[str] = []
     for relative, entries in marked.items():
         missing_lines = set(uncovered.get(relative, []))
         for number, _reason in entries:
-            if all(line not in missing_lines for line in (number, number + 1, number + 2)):
+            if number not in missing_lines and number - 1 not in missing_lines:
                 problems.append(
                     f"{relative}:{number}: stale coverage marker (the line is covered)"
                 )

@@ -8,6 +8,7 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Added
 
+- Clean llvm-cov data before measuring and place each coverage marker immediately before its unreachable line so the fresh report and the source markers agree.
 - Fetch the conformance tags in the conformance CI job so `contract_tag` matches the pinned tag.
 - Package only the top-level shipped source files (`src/*.rs`) and `build.rs`, so the test harness stays out of the `.crate`.
 - Gate the raw webhook decoder on the `webhooks` feature so the feature-less build lints clean.

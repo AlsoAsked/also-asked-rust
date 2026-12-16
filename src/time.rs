@@ -49,6 +49,7 @@ pub(crate) fn parse_rfc3339(value: &str) -> Option<Timestamp> {
         for position in 0..9 {
             let byte = fraction.get(position).copied().unwrap_or(b'0');
             if !byte.is_ascii_digit() {
+                // Note: the fraction scan consumed only ASCII digits
                 // coverage: unreachable: the fraction scan consumed only ASCII digits
                 return None;
             }

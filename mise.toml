@@ -124,6 +124,7 @@ run = """
 set -euo pipefail
 mkdir -p .cache
 rustup component add llvm-tools-preview
+cargo llvm-cov clean --workspace
 cargo llvm-cov --locked --all-features --no-report
 cargo llvm-cov report --show-missing-lines > .cache/coverage.txt
 python3 tools/check-coverage.py .cache/coverage.txt
