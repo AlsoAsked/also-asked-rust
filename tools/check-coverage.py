@@ -49,10 +49,10 @@ EXCLUSIONS = {
         (52, 52, "the fraction scan consumes only ASCII digits, so the guard cannot fail"),
     ],
     "transport.rs": [
-        (84, 87, "the gzip decoder either consumes bytes or returns an error"),
-        (144, 145, "reqwest's client builder cannot fail with the fixed transport configuration"),
-        (185, 185, "the SDK never sets Accept-Encoding, so the transport adds gzip to every request"),
-        (194, 194, "reqwest reports its own header timeout through the surrounding tokio timeout"),
+        (84, 88, "the gzip decoder either consumes bytes or returns an error"),
+        (146, 147, "reqwest's client builder cannot fail with the fixed transport configuration"),
+        (187, 187, "the SDK never sets Accept-Encoding, so the transport adds gzip to every request"),
+        (196, 196, "reqwest reports its own header timeout through the surrounding tokio timeout"),
     ],
 }
 
