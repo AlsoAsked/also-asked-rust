@@ -8,6 +8,7 @@ Anything a user of the SDK needs to know about goes in [CHANGELOG.md](CHANGELOG.
 
 ### Added
 
+- Gate the raw webhook decoder on the `webhooks` feature so the feature-less build lints clean.
 - Update the CI and release workflows for the review: cargo-semver-checks uses the previous tag as its baseline and accepts the unpacked artefact manifest; the smoke job builds without the API key before running; the release verify job calls mise tasks and runs Windows before verify; publish has only `id-token: write`; the crates.io OIDC exchange lives in one script using the service address; and the smoke task builds the ignored smoke suite and runs it with `--include-ignored`.
 - Implement the v1 surface: the client, configuration, requests and operations, the wait helper and pager, typed models and open enums, errors, retries and deadlines, webhook verification, the built-in reqwest transport and the test helpers.
 - Run every conformance scenario and webhook vector in-process and through the mock server, check the results against the manifest, and keep no committed skip after the contract's timestamp bound correction.

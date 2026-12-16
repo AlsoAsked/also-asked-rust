@@ -441,6 +441,7 @@ fn normalise_v1(mut body: Map) -> Result<Map, DecodeError> {
 }
 
 /// Decodes an authentic webhook body into its event envelope.
+#[cfg(feature = "webhooks")]
 pub(crate) fn decode_webhook(raw: &[u8]) -> Result<WebhookEvent, DecodeError> {
     decode_webhook_value(parse_json(raw)?)
 }
