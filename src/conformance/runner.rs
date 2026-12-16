@@ -6,21 +6,19 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::Config;
-use crate::conformance::checks::{check_error, check_outcome};
 use crate::conformance::clock::{VirtualClock, parse_clock_start};
 use crate::conformance::corpus::{
-    Contract, api_key_of, base64_decode, load_vector, number_of, replace_placeholders, seconds,
-    vector_key,
+    api_key_of, base64_decode, load_vector, number_of, replace_placeholders, seconds, vector_key,
 };
 use crate::conformance::mock::MockServer;
 use crate::conformance::normalise;
 use crate::conformance::script::{MarkerTransport, ScriptState, ScriptedTransport};
 use crate::conformance::state::{StepOutcome, StepSuccess};
+use crate::conformance::vectors::timestamp_from_seconds;
 use crate::seams::Seams;
 use crate::transport::Transport;
 use crate::{Client, Coordinates, Environment, Error, IdempotencyKey, Language, Region};
@@ -41,48 +39,16 @@ impl Pass {
     }
 }
 
-/// One scenario result.
-#[derive(Clone)]
-pub(crate) struct RunResult {
-    pub status: String,
-    pub pass: Vec<String>,
-    pub reason: Option<String>,
-    pub note: Option<String>,
-    pub not_applicable: Option<HashMap<String, String>>,
-}
-
-impl RunResult {
-    fn result(failures: &[String], pass: Pass, note: Option<String>) -> Self {
-        if failures.is_empty() {
-            Self {
-                status: "passed".to_owned(),
-                pass: vec![pass.name().to_owned()],
-                reason: None,
-                note,
-                not_applicable: None,
-            }
-        } else {
-            Self {
-                status: "failed".to_owned(),
-                pass: vec![pass.name().to_owned()],
-                reason: Some(
-                    failures
-                        .iter()
-                        .take(8)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                ),
-                note,
-                not_applicable: None,
-            }
-        }
-    }
+/// One scenario pass's raw observation and the harness problems it hit.
+pub(crate) struct ScenarioObservation {
+    pub observation: Value,
+    pub problems: Vec<String>,
 }
 
 /// A failure while preparing a call: the SDK's error, or a runner/harness error.
 enum CallFailure {
     Sdk(Error),
+    Binding(String),
     Harness(String),
 }
 
@@ -122,19 +88,8 @@ impl KeySeam {
         }
     }
 
-    fn failures(&self) -> Vec<String> {
-        let Some(values) = &self.values else {
-            return Vec::new();
-        };
-        let asked = *lock(&self.asked);
-        if asked > values.len() {
-            vec![format!(
-                "the SDK asked for {asked} keys, but the scenario lists {}",
-                values.len()
-            )]
-        } else {
-            Vec::new()
-        }
+    fn asked(&self) -> usize {
+        *lock(&self.asked)
     }
 }
 
@@ -169,6 +124,115 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+fn error_forms(error: &Error) -> Vec<String> {
+    let mut forms = vec![
+        format!("{error}"),
+        format!("{error:?}"),
+        normalise::error(error).to_string(),
+    ];
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+    let mut depth = 0;
+    while let Some(cause) = source {
+        forms.push(format!("{cause}"));
+        forms.push(format!("{cause:?}"));
+        source = cause.source();
+        depth += 1;
+        if depth > 8 {
+            break;
+        }
+    }
+    forms
+}
+
+fn serialised_fields(dump: &Value) -> Vec<Value> {
+    dump.as_object()
+        .map(|object| {
+            object
+                .iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(name, _)| Value::String(name.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Turns an SDK error into the raw outcome the central checker reads.
+pub(crate) fn observe_error_outcome(error: &Error, expected_error: Option<&Value>) -> Value {
+    let dump = normalise::error(error);
+    let mut observation = Map::new();
+    observation.insert("kind".to_owned(), Value::String("error".to_owned()));
+    observation.insert("type".to_owned(), Value::String("Error".to_owned()));
+    observation.insert("error".to_owned(), dump.clone());
+    observation.insert(
+        "cause".to_owned(),
+        if std::error::Error::source(error).is_some() {
+            Value::Bool(true)
+        } else {
+            Value::Null
+        },
+    );
+    let wants_strings = expected_error
+        .and_then(|error| error.get("secretsAbsent"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if wants_strings {
+        observation.insert(
+            "strings".to_owned(),
+            Value::Array(error_forms(error).into_iter().map(Value::String).collect()),
+        );
+    }
+    let wants_serialised = expected_error.is_some_and(|error| {
+        error.get("serialisedKeeps").is_some() || error.get("serialisedDrops").is_some()
+    });
+    if wants_serialised {
+        observation.insert(
+            "serialised".to_owned(),
+            Value::Array(serialised_fields(&dump)),
+        );
+    }
+    Value::Object(observation)
+}
+
+/// Turns a returned SDK value into the raw outcome the central checker reads.
+pub(crate) fn value_outcome(
+    value: Value,
+    type_name: &str,
+    meta: Option<Value>,
+    forms: Vec<String>,
+    expected: Option<&Value>,
+) -> Value {
+    let mut observation = Map::new();
+    observation.insert("kind".to_owned(), Value::String("value".to_owned()));
+    observation.insert("type".to_owned(), Value::String(type_name.to_owned()));
+    let has_meta = matches!(
+        type_name,
+        "Search" | "SearchSummary" | "Account" | "SearchPage" | "ResponseMeta"
+    );
+    let strings = value.to_string();
+    observation.insert("value".to_owned(), value);
+    observation.insert("hasMeta".to_owned(), Value::Bool(has_meta));
+    observation.insert("meta".to_owned(), meta.unwrap_or(Value::Null));
+    let wants_strings = expected
+        .and_then(|expected| expected.get("secretsAbsent"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if wants_strings {
+        let mut all = forms.clone();
+        all.push(strings);
+        observation.insert(
+            "strings".to_owned(),
+            Value::Array(all.into_iter().map(Value::String).collect()),
+        );
+    }
+    if expected.is_some_and(|expected| expected.get("stringFormsOmit").is_some()) {
+        observation.insert(
+            "displayStrings".to_owned(),
+            Value::Array(forms.into_iter().map(Value::String).collect()),
+        );
+    }
+    Value::Object(observation)
 }
 
 /// A scenario's runtime seams and shared step outcomes.
@@ -481,8 +545,6 @@ fn build_client(
             scenario,
             runtime.clock.clone(),
             base_path_of(&effective_base),
-            api_key.clone(),
-            runtime.outcomes.clone(),
             seams.body_inactivity_limit,
         );
         script_state = Some(scripted.state.clone());
@@ -746,36 +808,6 @@ impl SearchInputsBuilder for crate::StartSearchRequest {
     }
 }
 
-fn timestamp_from_seconds(value: f64) -> Timestamp {
-    let seconds = value.trunc();
-    let nanos = ((value - seconds) * 1_000_000_000.0).round();
-    let seconds = seconds_to_i64(seconds);
-    let nanos = nanos_to_i32(nanos);
-    Timestamp::new(seconds, nanos).unwrap_or(Timestamp::UNIX_EPOCH)
-}
-
-fn seconds_to_i64(value: f64) -> i64 {
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "scenario timestamps are small integral numbers of seconds"
-    )]
-    {
-        value as i64
-    }
-}
-
-fn nanos_to_i32(value: f64) -> i32 {
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "a fractional second's nanoseconds fit in i32"
-    )]
-    {
-        value as i32
-    }
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "one dispatch function calls every SDK operation the scenarios use"
@@ -787,7 +819,7 @@ async fn call_one(
     outcomes: &Arc<Mutex<HashMap<String, StepOutcome>>>,
     deadlines: &Arc<Mutex<HashMap<Instant, Duration>>>,
 ) -> Result<StepSuccess, CallFailure> {
-    let resolved = resolve_arg(&args, outcomes).map_err(CallFailure::Harness)?;
+    let resolved = resolve_arg(&args, outcomes).map_err(CallFailure::Binding)?;
     let argument_map = resolved.as_object().cloned().unwrap_or_default();
     match call {
         "op.performSearch" => {
@@ -823,6 +855,7 @@ async fn call_one(
                 value: normalise::search(&search),
                 meta: search.meta.as_ref().map(normalise::meta),
                 forms: vec![format!("{search:?}")],
+                type_name: "Search",
             })
         }
         "op.startSearch" => {
@@ -852,6 +885,7 @@ async fn call_one(
                 value: normalise::search(&search),
                 meta: search.meta.as_ref().map(normalise::meta),
                 forms: vec![format!("{search:?}")],
+                type_name: "Search",
             })
         }
         "op.getAccount" => {
@@ -861,6 +895,7 @@ async fn call_one(
                 value: normalise::account(&account),
                 meta: Some(normalise::meta(&account.meta)),
                 forms: vec![format!("{account:?}")],
+                type_name: "Account",
             })
         }
         "op.listSearches" => {
@@ -872,6 +907,7 @@ async fn call_one(
                 value: normalise::page(&result),
                 meta: Some(normalise::meta(&result.meta)),
                 forms: vec![format!("{result:?}")],
+                type_name: "SearchPage",
             })
         }
         "op.getSearch" => {
@@ -885,6 +921,7 @@ async fn call_one(
                 value: normalise::search(&search),
                 meta: search.meta.as_ref().map(normalise::meta),
                 forms: vec![format!("{search:?}")],
+                type_name: "Search",
             })
         }
         "op.deleteSearch" => {
@@ -898,6 +935,7 @@ async fn call_one(
                 value: normalise::meta(&meta),
                 meta: Some(normalise::meta(&meta)),
                 forms: vec![format!("{meta:?}")],
+                type_name: "ResponseMeta",
             })
         }
         "helper.waitForSearch" => {
@@ -922,6 +960,7 @@ async fn call_one(
                 value: normalise::search(&search),
                 meta: search.meta.as_ref().map(normalise::meta),
                 forms: vec![format!("{search:?}")],
+                type_name: "Search",
             })
         }
         "helper.iterateSearches" => {
@@ -937,6 +976,7 @@ async fn call_one(
                 value: normalise::summaries(&items),
                 meta: None,
                 forms: vec![format!("{items:?}")],
+                type_name: "Vec<SearchSummary>",
             })
         }
         "helper.newIdempotencyKey" => {
@@ -946,6 +986,7 @@ async fn call_one(
                 value: Value::String(key.as_str().to_owned()),
                 meta: None,
                 forms: vec![format!("{key}"), format!("{key:?}")],
+                type_name: "String",
             })
         }
         "helper.sampleWebhookBody" => {
@@ -960,6 +1001,7 @@ async fn call_one(
                 value: Value::Object(object),
                 meta: None,
                 forms: vec![crate::testing::SAMPLE_WEBHOOK_BODY.to_owned()],
+                type_name: "Value",
             })
         }
         "helper.verifyWebhook" => {
@@ -970,39 +1012,12 @@ async fn call_one(
                 ));
             };
             let vector = load_vector(name);
-            let body = vector
-                .get("body")
-                .and_then(|body| body.get("base64"))
-                .and_then(Value::as_str)
-                .map(base64_decode)
-                .unwrap_or_default();
-            let key = vector_key(&vector);
-            let mut headers = http::HeaderMap::new();
-            if let Some(pairs) = vector.get("headers").and_then(Value::as_array) {
-                for pair in pairs {
-                    let Some(header_name) = pair.get(0).and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let Some(header_value) = pair.get(1).and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if let Ok(value) = http::HeaderValue::from_bytes(header_value.as_bytes())
-                        && let Ok(name) =
-                            http::header::HeaderName::from_bytes(header_name.as_bytes())
-                    {
-                        headers.append(name, value);
-                    }
-                }
-            }
-            let now = vector
-                .get("now")
-                .and_then(number_of)
-                .map_or(Timestamp::UNIX_EPOCH, timestamp_from_seconds);
-            let event = crate::webhook::verify_webhook_at(&body, &headers, &key, now)?;
+            let event = crate::conformance::vectors::verify_vector(&vector)?;
             Ok(StepSuccess {
                 value: normalise::event(&event),
                 meta: None,
                 forms: vec![format!("{event:?}")],
+                type_name: "WebhookEvent",
             })
         }
         "helper.signWebhookForTesting" => {
@@ -1047,28 +1062,59 @@ async fn call_one(
                 value: Value::Object(object),
                 meta: None,
                 forms: vec![format!("{headers:?}")],
+                type_name: "HeaderMap",
             })
         }
         "method.close" => Ok(StepSuccess {
             value: Value::Null,
             meta: None,
             forms: Vec::new(),
+            type_name: "()",
         }),
         other => Err(CallFailure::Harness(format!("unknown call {other}"))),
     }
 }
 
-/// Runs one scenario pass.
+fn observe_step_outcome(step: &StepSuccessFull, expected: Option<&Value>) -> Value {
+    match &step.outcome {
+        StepOutcome::Value(value) => match &step.success {
+            Some(success) => value_outcome(
+                success.value.clone(),
+                success.type_name,
+                success.meta.clone(),
+                success.forms.clone(),
+                expected,
+            ),
+            None => value_outcome(value.clone(), "Value", None, Vec::new(), expected),
+        },
+        StepOutcome::Error(error) => {
+            observe_error_outcome(error, expected.and_then(|step| step.get("error")))
+        }
+        StepOutcome::Cancelled => json!({"kind": "cancelled", "type": "Cancelled"}),
+        StepOutcome::Binding(message) => {
+            json!({"kind": "binding-error", "type": "BindingError", "message": message})
+        }
+    }
+}
+
+fn empty_scenario_observation(pass: Pass) -> Map<String, Value> {
+    let mut observation = Map::new();
+    observation.insert("kind".to_owned(), Value::String("scenario".to_owned()));
+    observation.insert("pass".to_owned(), Value::String(pass.name().to_owned()));
+    observation
+}
+
+/// Runs one scenario pass and returns its raw observation and harness problems.
 #[expect(
     clippy::too_many_lines,
-    reason = "running a scenario sets up the pass, plays the steps and applies every expectation"
+    reason = "observing a scenario sets up the pass, plays the steps and records the raw trace"
 )]
-pub(crate) async fn run_scenario(
+pub(crate) async fn observe_scenario(
     scenario_id: &str,
     case_name: Option<&str>,
     pass: Pass,
     server: Option<&MockServer>,
-) -> RunResult {
+) -> ScenarioObservation {
     let manifest = crate::conformance::corpus::required_json(
         &crate::conformance::corpus::conformance().join("scenarios/manifest.json"),
     );
@@ -1092,47 +1138,15 @@ pub(crate) async fn run_scenario(
         .map(str::to_owned)
         .collect();
     let wire_only = tags.iter().any(|tag| tag == "wire-only");
-    if pass == Pass::InProcess && wire_only {
-        return RunResult {
-            status: "passed".to_owned(),
-            pass: Vec::new(),
-            reason: None,
-            note: None,
-            not_applicable: Some(HashMap::from([(
-                "in-process".to_owned(),
-                "wire-only scenario".to_owned(),
-            )])),
-        };
-    }
-    if pass == Pass::Socket
-        && scenario_id == "requests/secrets-redaction"
-        && case_name == Some("injected")
-    {
-        return RunResult {
-            status: "passed".to_owned(),
-            pass: Vec::new(),
-            reason: None,
-            note: None,
-            not_applicable: Some(HashMap::from([(
-                "socket".to_owned(),
-                "reqwest's default client follows redirects; the README's injected transport turns them off"
-                    .to_owned(),
-            )])),
-        };
-    }
-    let scenario_file = crate::conformance::corpus::load_scenario(scenario_id, case_name);
-    let scenario = scenario_file;
+    let scenario = crate::conformance::corpus::load_scenario(scenario_id, case_name);
     let mut placeholders = crate::conformance::corpus::in_process_placeholders();
     let session_id;
     let mock_base;
     if pass == Pass::Socket {
         let Some(server) = server else {
-            return RunResult {
-                status: "failed".to_owned(),
-                pass: vec![pass.name().to_owned()],
-                reason: Some("the socket pass needs the mock server".to_owned()),
-                note: None,
-                not_applicable: None,
+            return ScenarioObservation {
+                observation: Value::Object(empty_scenario_observation(pass)),
+                problems: vec!["the socket pass needs the mock server".to_owned()],
             };
         };
         let time_scale = if wire_only { 1.0 } else { 0.01 };
@@ -1142,12 +1156,9 @@ pub(crate) async fn run_scenario(
         {
             Ok(value) => value,
             Err(error) => {
-                return RunResult {
-                    status: "failed".to_owned(),
-                    pass: vec![pass.name().to_owned()],
-                    reason: Some(format!("could not open a mock session: {error}")),
-                    note: None,
-                    not_applicable: None,
+                return ScenarioObservation {
+                    observation: Value::Object(empty_scenario_observation(pass)),
+                    problems: vec![format!("could not open a mock session: {error}")],
                 };
             }
         };
@@ -1173,7 +1184,6 @@ pub(crate) async fn run_scenario(
     }
     let body_limit = body_limit_of(&scenario);
     let runtime = Runtime::new(&scenario, body_limit);
-    let secret_key = api_key_of(&scenario);
     let record_proxy = pass == Pass::Socket
         && scenario
             .get("expect")
@@ -1190,277 +1200,104 @@ pub(crate) async fn run_scenario(
         pass,
         mock_base.as_deref(),
     );
+    let expected = scenario.get("expect").cloned().unwrap_or(Value::Null);
     let (client, script_state) = match built {
         Ok(built) => built,
-        Err(error) => return construct_failure(&scenario, &error, &runtime, pass),
-    };
-    let expected = scenario.get("expect").cloned().unwrap_or(Value::Null);
-    let mut failures = Vec::new();
-    if let Some(construct) = expected.get("construct") {
-        if let Some(want_error) = construct.get("error") {
-            failures.push("c1: construction succeeded".to_owned());
-            let _ = want_error;
-        } else {
-            let values = construction_value(&client);
-            if let Some(want_value) = construct.get("value") {
-                failures.extend(
-                    normalise::missing(Some(&values), want_value, "value")
-                        .into_iter()
-                        .map(|problem| format!("c1: {problem}")),
-                );
-            }
-            if construct.get("secretsAbsent").and_then(Value::as_bool) == Some(true) {
-                let forms = [format!("{client:?}")];
-                if forms.iter().any(|form| form.contains(&secret_key)) && !secret_key.is_empty() {
-                    failures
-                        .push("c1: secretsAbsent: the API key appears in the client".to_owned());
-                }
-            }
+        Err(error) => {
+            let expected_error = expected
+                .get("construct")
+                .and_then(|construct| construct.get("error"));
+            let mut observation = empty_scenario_observation(pass);
+            observation.insert(
+                "construct".to_owned(),
+                observe_error_outcome(&error, expected_error),
+            );
+            return ScenarioObservation {
+                observation: Value::Object(observation),
+                problems: Vec::new(),
+            };
         }
-    }
-    if expected
-        .get("construct")
-        .is_some_and(|construct| construct.get("error").is_some())
-    {
-        return RunResult::result(&failures, pass, None);
+    };
+    let mut observation = empty_scenario_observation(pass);
+    if let Some(construct) = expected.get("construct") {
+        observation.insert(
+            "construct".to_owned(),
+            value_outcome(
+                construction_value(&client),
+                "Client",
+                None,
+                vec![format!("{client:?}")],
+                Some(construct),
+            ),
+        );
+        if construct.get("error").is_some() {
+            return ScenarioObservation {
+                observation: Value::Object(observation),
+                problems: Vec::new(),
+            };
+        }
     }
     let start_mono = runtime.clock.mono();
     let start_real = Instant::now();
-    let played = play_steps(&scenario, &expected, &client, &runtime).await;
-    failures.extend(played.failures);
-    if let Some(script) = &script_state {
-        let state = lock(script);
-        failures.extend(state.failures.iter().cloned());
-        failures.extend(
-            state
-                .unexpected
-                .iter()
-                .map(|request| format!("unexpected request {request}")),
-        );
-        let consumed = if state.lanes.is_empty() {
-            state.pointer
-        } else {
-            state.lane_positions.iter().sum()
-        };
-        if state.exchanges.len() > consumed {
-            failures.push(format!(
-                "unconsumed exchanges: {}",
-                state.exchanges.len() - consumed
-            ));
-        }
-    }
-    failures.extend(runtime.key_seam.failures());
+    let played = play_steps(&scenario, &client, &runtime).await;
+    let Played {
+        steps: played_steps,
+        mut failures,
+    } = played;
     let elapsed = runtime.clock.mono().saturating_sub(start_mono);
-    let expected_steps = expected
-        .get("steps")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    for (step_id, want) in &expected_steps {
-        let Some(step) = played.steps.get(step_id) else {
-            failures.push(format!("{step_id}: step did not run"));
-            continue;
-        };
-        let secrets = step_secrets(&scenario, step_id, &secret_key);
-        failures.extend(check_outcome(
-            step_id,
-            &step.outcome,
-            step.success.as_ref(),
-            want,
-            &secrets,
-            Contract::get(),
-        ));
+    let real_time = start_real.elapsed();
+    let expected_steps = expected.get("steps").and_then(Value::as_object);
+    let mut steps = Map::new();
+    for (step_id, step) in played_steps {
+        let expected_step = expected_steps.and_then(|steps| steps.get(&step_id));
+        steps.insert(step_id, observe_step_outcome(&step, expected_step));
     }
-    if let Some(elapsed_want) = expected.get("elapsed") {
-        let min = elapsed_want
-            .get("min")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        let max = elapsed_want
-            .get("max")
-            .and_then(Value::as_f64)
-            .unwrap_or(f64::INFINITY);
-        let seconds = elapsed.as_secs_f64();
-        if seconds + 1e-6 < min || seconds > max + 1e-6 {
-            failures.push(format!("elapsed {seconds} outside {min}..{max}"));
-        }
+    observation.insert("steps".to_owned(), Value::Object(steps));
+    observation.insert(
+        "startedAt".to_owned(),
+        normalise::number(start_mono.as_secs_f64()),
+    );
+    observation.insert(
+        "elapsed".to_owned(),
+        normalise::number(elapsed.as_secs_f64()),
+    );
+    observation.insert(
+        "realTime".to_owned(),
+        normalise::number(real_time.as_secs_f64()),
+    );
+    observation.insert("keysAsked".to_owned(), json!(runtime.key_seam.asked()));
+    if let Some(script) = &script_state {
+        let requests = lock(script).requests.clone();
+        observation.insert("requests".to_owned(), Value::Array(requests));
     }
-    if let Some(max_real) = expected
-        .get("realTime")
-        .and_then(|real| real.get("max"))
-        .and_then(Value::as_f64)
-    {
-        let real = start_real.elapsed().as_secs_f64();
-        if real > max_real {
-            failures.push(format!("realTime {real} over {max_real}"));
-        }
-    }
-    if let Some(distinct) = expected.get("distinctSteps").and_then(Value::as_array) {
-        let mut seen: HashMap<String, String> = HashMap::new();
-        for id in distinct.iter().filter_map(Value::as_str) {
-            let Some(step) = played.steps.get(id) else {
-                failures.push(format!("distinctSteps: step {id} returned no value"));
-                continue;
-            };
-            match &step.outcome {
-                StepOutcome::Value(value) => {
-                    let text = value.to_string();
-                    if let Some(earlier) = seen.get(&text) {
-                        failures.push(format!(
-                            "distinctSteps: steps {earlier} and {id} returned the same value"
-                        ));
-                    } else {
-                        seen.insert(text, id.to_owned());
-                    }
-                }
-                _ => failures.push(format!("distinctSteps: step {id} returned no value")),
-            }
-        }
-    }
-    if let Some(distinct) = expected
-        .get("distinctIdempotencyKeys")
-        .and_then(Value::as_array)
-    {
-        let ids: Vec<&str> = distinct.iter().filter_map(Value::as_str).collect();
-        let mut keys: Vec<Option<String>> = Vec::new();
-        if let Some(script) = &script_state {
-            let state = lock(script);
-            for id in &ids {
-                keys.push(state.exchange_keys.get(*id).cloned().flatten());
-            }
-        }
-        if !ids.is_empty() && keys.iter().all(Option::is_some) {
-            let unique: std::collections::HashSet<String> =
-                keys.iter().flatten().cloned().collect();
-            if unique.len() != keys.len() {
-                failures.push(format!(
-                    "distinctIdempotencyKeys: Idempotency-Key values of {} must all differ",
-                    ids.join(", ")
-                ));
-            }
-        }
-    }
-    let mut note = None;
     if pass == Pass::Socket
-        && let (Some(server), Some(session_id)) = (server, session_id.as_deref())
+        && let Some(server) = server
+        && let Some(session_id) = session_id.as_deref()
     {
         match server.verdict(session_id).await {
             Ok(verdict) => {
-                if let Some(list) = verdict.get("failures").and_then(Value::as_array) {
-                    for failure in list.iter().filter_map(Value::as_str) {
-                        failures.push(strip_exchange_prefix(failure));
+                let mut server_observation = Map::new();
+                for name in ["failures", "unconsumed", "unchecked"] {
+                    if let Some(value) = verdict.get(name).cloned() {
+                        server_observation.insert(name.to_owned(), value);
                     }
                 }
-                if let Some(unconsumed) = verdict.get("unconsumed").and_then(Value::as_array)
-                    && !unconsumed.is_empty()
-                {
-                    failures.push(format!("unconsumed {}", Value::Array(unconsumed.clone())));
-                }
-                if let Some(unchecked) = verdict.get("unchecked").and_then(Value::as_array) {
-                    let remaining: Vec<Value> = unchecked
-                        .iter()
-                        .filter(|item| {
-                            let text = item.as_str().unwrap_or("");
-                            !text.contains("the reset comes before it is read")
-                                && !text.contains("(checked in process)")
-                        })
-                        .cloned()
-                        .collect();
-                    if !remaining.is_empty() {
-                        failures.push(format!("unchecked {}", Value::Array(remaining)));
-                    }
-                }
-                failures.extend(check_distinct_socket(&verdict, &expected));
+                observation.insert("server".to_owned(), Value::Object(server_observation));
             }
             Err(error) => failures.push(format!("could not read the mock verdict: {error}")),
         }
     }
     if record_proxy && let Some(server) = server {
         let connects = server.connects().await.unwrap_or_default();
-        note = Some(format!(
-            "HTTPS_PROXY {}",
-            if connects.is_empty() {
-                "was not used"
-            } else {
-                "was used"
-            }
-        ));
+        observation.insert(
+            "proxySawConnect".to_owned(),
+            Value::Bool(!connects.is_empty()),
+        );
     }
-    RunResult::result(&failures, pass, note)
-}
-
-fn strip_exchange_prefix(text: &str) -> String {
-    let rest = text.strip_prefix("exchange ");
-    if let Some(rest) = rest
-        && let Some(index) = rest.find(": ")
-    {
-        return rest.get(index + 2..).unwrap_or(text).to_owned();
+    ScenarioObservation {
+        observation: Value::Object(observation),
+        problems: failures,
     }
-    text.to_owned()
-}
-
-fn check_distinct_socket(verdict: &Value, expected: &Value) -> Vec<String> {
-    let Some(ids) = expected
-        .get("distinctIdempotencyKeys")
-        .and_then(Value::as_array)
-    else {
-        return Vec::new();
-    };
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    let Some(requests) = verdict.get("requests").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut keys = Vec::new();
-    for request in requests {
-        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-        if method != "POST" {
-            continue;
-        }
-        if let Some(headers) = request.get("headers").and_then(Value::as_array) {
-            for pair in headers {
-                if pair
-                    .get(0)
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| name.eq_ignore_ascii_case("Idempotency-Key"))
-                    && let Some(value) = pair.get(1).and_then(Value::as_str)
-                {
-                    keys.push(value.to_owned());
-                }
-            }
-        }
-    }
-    if keys.len() == ids.len()
-        && keys.iter().collect::<std::collections::HashSet<_>>().len() != keys.len()
-    {
-        return vec!["distinctIdempotencyKeys: Idempotency-Key values must all differ".to_owned()];
-    }
-    Vec::new()
-}
-
-fn construct_failure(scenario: &Value, error: &Error, runtime: &Runtime, pass: Pass) -> RunResult {
-    let expected = scenario.get("expect").cloned().unwrap_or(Value::Null);
-    let secret = api_key_of(scenario);
-    let secrets = vec![secret];
-    let mut failures = Vec::new();
-    if let Some(want) = expected
-        .get("construct")
-        .and_then(|construct| construct.get("error"))
-    {
-        failures.extend(check_error(
-            "c1",
-            error,
-            want,
-            &HashMap::new(),
-            &secrets,
-            Contract::get(),
-        ));
-    } else {
-        failures.push(format!("c1: unexpected construction error: {error}"));
-    }
-    let _ = runtime;
-    RunResult::result(&failures, pass, None)
 }
 
 fn construction_value(client: &Client) -> Value {
@@ -1603,48 +1440,11 @@ struct Played {
     failures: Vec<String>,
 }
 
-fn step_secrets(scenario: &Value, step_id: &str, api_key: &str) -> Vec<String> {
-    let mut secrets = vec![api_key.to_owned()];
-    let calls: Vec<&Value> = scenario
-        .get("steps")
-        .and_then(Value::as_array)
-        .map(|steps| {
-            steps
-                .iter()
-                .flat_map(|step| {
-                    step.get("parallel")
-                        .and_then(Value::as_array)
-                        .map_or_else(|| vec![step], |calls| calls.iter().collect())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    for call in calls {
-        if call.get("id").and_then(Value::as_str) != Some(step_id) {
-            continue;
-        }
-        if let Some(name) = call
-            .get("args")
-            .and_then(|args| args.get("vector"))
-            .and_then(Value::as_str)
-        {
-            secrets.push(vector_key(&load_vector(name)));
-        }
-    }
-    secrets.retain(|secret| !secret.is_empty());
-    secrets
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "playing the steps runs sequential and parallel calls, timing and cancellation"
 )]
-async fn play_steps(
-    scenario: &Value,
-    expected: &Value,
-    client: &Client,
-    runtime: &Runtime,
-) -> Played {
+async fn play_steps(scenario: &Value, client: &Client, runtime: &Runtime) -> Played {
     let mut steps = HashMap::new();
     let mut failures = Vec::new();
     let scenario_steps = scenario
@@ -1749,7 +1549,6 @@ async fn play_steps(
             steps.insert(call_id.clone(), outcome);
         }
     }
-    let _ = expected;
     Played { steps, failures }
 }
 
@@ -1763,44 +1562,13 @@ fn finish_call(result: Result<StepSuccess, CallFailure>) -> StepSuccessFull {
             outcome: StepOutcome::Error(Arc::new(error)),
             success: None,
         },
+        Err(CallFailure::Binding(message)) => StepSuccessFull {
+            outcome: StepOutcome::Binding(message),
+            success: None,
+        },
         Err(CallFailure::Harness(message)) => StepSuccessFull {
             outcome: StepOutcome::Error(Arc::new(Error::configuration(message))),
             success: None,
-        },
-    }
-}
-
-/// Merges a pass result into an existing result.
-pub(crate) fn merge(existing: Option<RunResult>, next: RunResult) -> RunResult {
-    let Some(existing) = existing else {
-        return next;
-    };
-    let mut pass = existing.pass.clone();
-    for name in next.pass {
-        if !pass.contains(&name) {
-            pass.push(name);
-        }
-    }
-    let mut not_applicable = existing.not_applicable.unwrap_or_default();
-    if let Some(next_not_applicable) = next.not_applicable {
-        for (pass_name, reason) in next_not_applicable {
-            not_applicable.insert(pass_name, reason);
-        }
-    }
-    let failed = existing.status == "failed" || next.status == "failed";
-    RunResult {
-        status: if failed {
-            "failed".to_owned()
-        } else {
-            "passed".to_owned()
-        },
-        pass,
-        reason: existing.reason.or(next.reason),
-        note: next.note.or(existing.note),
-        not_applicable: if not_applicable.is_empty() {
-            None
-        } else {
-            Some(not_applicable)
         },
     }
 }

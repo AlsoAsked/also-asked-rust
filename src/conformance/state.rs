@@ -12,6 +12,7 @@ pub(crate) enum StepOutcome {
     Value(Value),
     Error(Arc<Error>),
     Cancelled,
+    Binding(String),
 }
 
 impl StepOutcome {
@@ -47,10 +48,11 @@ fn pick_error(error: &Error, path: &[&str]) -> Option<Value> {
     }
 }
 
-/// A successful step's normalised value, meta and string forms.
+/// A successful step's normalised value, meta, string forms and runtime type name.
 #[derive(Clone)]
 pub(crate) struct StepSuccess {
     pub value: Value,
     pub meta: Option<Value>,
     pub forms: Vec<String>,
+    pub type_name: &'static str,
 }

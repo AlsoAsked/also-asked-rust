@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha384};
@@ -30,95 +29,6 @@ pub(crate) fn read_json(path: &std::path::Path) -> Result<Value, String> {
 )]
 pub(crate) fn required_json(path: &std::path::Path) -> Value {
     read_json(path).unwrap_or_else(|error| panic!("{error}"))
-}
-
-/// The contract's names and call forms for Rust, for filling message placeholders.
-pub(crate) struct Contract {
-    symbols: HashMap<String, String>,
-    forms: HashMap<String, String>,
-}
-
-impl Contract {
-    fn load() -> Self {
-        let mut symbols = HashMap::new();
-        let names = required_json(&conformance().join("contract/names.json"));
-        if let Some(rows) = names.get("rows").and_then(Value::as_array) {
-            for row in rows {
-                let Some(id) = row.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(symbol) = row
-                    .get("cells")
-                    .and_then(|cells| cells.get("rust"))
-                    .and_then(|cell| cell.get("symbol"))
-                    .and_then(Value::as_str)
-                else {
-                    continue;
-                };
-                let last = symbol.rsplit('.').next().unwrap_or(symbol);
-                symbols.insert(id.to_owned(), last.to_owned());
-            }
-        }
-        let mut forms = HashMap::new();
-        let errors = required_json(&conformance().join("contract/errors.json"));
-        if let Some(object) = errors.get("callForms").and_then(Value::as_object) {
-            for (name, languages) in object {
-                if name.starts_with('$') {
-                    continue;
-                }
-                if let Some(form) = languages.get("rust").and_then(Value::as_str) {
-                    forms.insert(name.clone(), form.to_owned());
-                }
-            }
-        }
-        Self { symbols, forms }
-    }
-
-    /// The contract data.
-    pub(crate) fn get() -> &'static Self {
-        static CONTRACT: OnceLock<Contract> = OnceLock::new();
-        CONTRACT.get_or_init(Self::load)
-    }
-
-    /// Fills a message template's placeholders.
-    pub(crate) fn fill(&self, text: &str, values: &HashMap<String, String>) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(open) = rest.find('{') {
-            out.push_str(rest.get(..open).unwrap_or(""));
-            let after = rest.get(open + 1..).unwrap_or("");
-            let Some(close) = after.find('}') else {
-                out.push_str(rest);
-                return out;
-            };
-            let name = after.get(..close).unwrap_or("");
-            let valid = !name.is_empty()
-                && name.chars().all(|character| {
-                    character.is_ascii_alphanumeric() || character == '.' || character == '_'
-                });
-            let replacement = if !valid {
-                None
-            } else if let Some(value) = values.get(name) {
-                Some(value.clone())
-            } else if let Some(form_name) = name.strip_prefix("call.") {
-                self.forms
-                    .get(form_name)
-                    .map(|form| self.fill(form, values))
-            } else {
-                self.symbols.get(name).cloned()
-            };
-            if let Some(value) = replacement {
-                out.push_str(&value);
-            } else {
-                out.push('{');
-                out.push_str(name);
-                out.push('}');
-            }
-            rest = after.get(close + 1..).unwrap_or("");
-        }
-        out.push_str(rest);
-        out
-    }
 }
 
 /// Replaces the URL placeholders a scenario may use in a string.
