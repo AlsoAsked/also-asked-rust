@@ -57,13 +57,18 @@ fn mac_update(mac: &mut Hmac<Sha384>, raw_body: &[u8], timestamp: &str) {
     mac.update(timestamp.as_bytes());
 }
 
+/// HMAC-SHA384 accepts a key of every length.
+#[expect(
+    clippy::unwrap_used,
+    reason = "HMAC-SHA384 accepts a key of every length, so new_from_slice cannot fail"
+)]
+fn hmac(signing_key: &str) -> Hmac<Sha384> {
+    Hmac::<Sha384>::new_from_slice(signing_key.as_bytes()).unwrap()
+}
+
 /// The lowercase hex HMAC-SHA384 over `body . timestamp`, with the key's characters as bytes.
 pub(crate) fn signature_hex(raw_body: &[u8], signing_key: &str, timestamp: &str) -> String {
-    let Ok(mut mac) = Hmac::<Sha384>::new_from_slice(signing_key.as_bytes()) else {
-        // Note: HMAC accepts keys of every length, so new_from_slice cannot fail
-        // coverage: unreachable: HMAC accepts keys of every length, so new_from_slice cannot fail
-        return String::new();
-    };
+    let mut mac = hmac(signing_key);
     mac_update(&mut mac, raw_body, timestamp);
     let bytes = mac.finalize().into_bytes();
     let mut out = String::with_capacity(96);
@@ -139,9 +144,7 @@ pub(crate) fn verify_webhook_at(
         ));
     }
     let expected = decode_signature(&signature);
-    let mut mac = Hmac::<Sha384>::new_from_slice(signing_key.as_bytes())
-        // coverage: unreachable: HMAC accepts keys of every length, so new_from_slice cannot fail
-        .map_err(|_| Error::configuration("The webhook signing key is not a valid HMAC key."))?;
+    let mut mac = hmac(signing_key);
     mac_update(&mut mac, raw_body, &timestamp);
     if mac.verify_slice(&expected).is_err() {
         let message = if is_hex_96(signing_key) {

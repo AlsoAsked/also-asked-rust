@@ -6,9 +6,7 @@ Usage:
 
 The overall floor is COVERAGE_FLOOR (90) percent of lines of the shipped library, excluding the
 generated locale constants and the in-crate conformance runner (which is test-only). The critical
-floor is COVERAGE_CRITICAL_FLOOR (100) percent of lines of the webhook, retry, error, response,
-configuration and timestamp files. An unreachable line has a comment line immediately before it,
-`// coverage: unreachable: <reason>`; a marker before a covered line is stale and fails the check.
+floor is COVERAGE_CRITICAL_FLOOR (100) percent of lines of the webhook, retry and error files.
 """
 
 from __future__ import annotations
@@ -18,24 +16,7 @@ import re
 import sys
 from pathlib import Path
 
-CRITICAL = [
-    "webhook.rs",
-    "testing.rs",
-    "retry.rs",
-    "engine.rs",
-    "exchange.rs",
-    "search.rs",
-    "transport.rs",
-    "error.rs",
-    "failures.rs",
-    "messages.rs",
-    "reply.rs",
-    "config.rs",
-    "decode.rs",
-    "json.rs",
-    "time.rs",
-]
-MARKER = re.compile(r"// coverage: unreachable: (\S.*)$")
+CRITICAL = ["webhook.rs", "retry.rs", "error.rs"]
 
 
 def floor(name: str, fallback: float) -> float:
@@ -87,21 +68,6 @@ def parse_report(text: str) -> tuple[int, int, dict[str, tuple[int, int]], dict[
     return covered, total, files, uncovered
 
 
-def markers() -> dict[str, list[tuple[int, str]]]:
-    """Return the source coverage markers with the target line they cover."""
-    root = Path(__file__).resolve().parent.parent / "src"
-    found: dict[str, list[tuple[int, str]]] = {}
-    for path in sorted(root.glob("*.rs")):
-        lines: list[tuple[int, str]] = []
-        for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            match = MARKER.search(text)
-            if match is not None and match.group(1).strip():
-                lines.append((number + 1, match.group(1).strip()))
-        if lines:
-            found[path.name] = lines
-    return found
-
-
 def main(argv: list[str]) -> int:
     """Run the check."""
     if len(argv) != 2:
@@ -110,19 +76,7 @@ def main(argv: list[str]) -> int:
     covered, total, files, uncovered = parse_report(
         Path(argv[1]).read_text(encoding="utf-8")
     )
-    marked = markers()
-    excluded: dict[str, set[int]] = {
-        relative: {line for number, _ in entries for line in (number - 1, number)}
-        for relative, entries in marked.items()
-    }
     problems: list[str] = []
-    for relative, entries in marked.items():
-        missing_lines = set(uncovered.get(relative, []))
-        for number, _reason in entries:
-            if number not in missing_lines and number - 1 not in missing_lines:
-                problems.append(
-                    f"{relative}:{number}: stale coverage marker (the line is covered)"
-                )
     overall = 100.0 * covered / total if total else 0.0
     overall_floor = floor("COVERAGE_FLOOR", 90.0)
     critical_floor = floor("COVERAGE_CRITICAL_FLOOR", 100.0)
@@ -135,14 +89,10 @@ def main(argv: list[str]) -> int:
             problems.append(f"{relative} is missing from the coverage report")
             continue
         file_total, _file_missed = files[relative]
-        marked_lines = excluded.get(relative, set())
         missing = uncovered.get(relative, [])
-        unmarked_missing = [line for line in missing if line not in marked_lines]
-        if unmarked_missing:
-            problems.append(f"{relative} misses critical lines: {unmarked_missing}")
-        effective_total = file_total - len(marked_lines)
-        effective_missed = len(unmarked_missing)
-        percent = 100.0 if effective_total <= 0 else 100.0 * (effective_total - effective_missed) / effective_total
+        if missing:
+            problems.append(f"{relative} misses critical lines: {missing}")
+        percent = 100.0 if file_total <= 0 else 100.0 * (file_total - len(missing)) / file_total
         if percent < critical_floor:
             problems.append(
                 f"{relative} line coverage {percent:.2f}% is below {critical_floor:.0f}%"

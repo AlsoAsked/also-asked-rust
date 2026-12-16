@@ -82,9 +82,7 @@ impl fmt::Display for PartialFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.cause, f)
     }
-    // Note: closing region of a trait impl whose method is covered through a boxed cause
 }
-// Note: blank line between trait impls
 
 impl StdError for PartialFailure {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
@@ -108,15 +106,9 @@ pub(crate) fn decode_gzip(raw: &[u8]) -> Result<Vec<u8>, std::io::Error> {
         let after = decoder.into_inner();
         // The decoder either consumes bytes or returns an error.
         if after.len() >= before {
-            // coverage: unreachable: the gzip decoder either consumes bytes or returns an error
             return Err(std::io::Error::new(
-                // coverage: unreachable: the gzip decoder either consumes bytes or returns an error
                 std::io::ErrorKind::InvalidData,
-                // coverage: unreachable: the gzip decoder either consumes bytes or returns an error
-                // Note: the gzip decoder either consumes bytes or returns an error
-                // coverage: unreachable: the gzip decoder either consumes bytes or returns an error
                 "gzip decoder made no progress",
-                // coverage: unreachable: the gzip decoder either consumes bytes or returns an error
             ));
         }
         remaining = after;
@@ -146,9 +138,7 @@ pub(crate) fn is_timeout(error: &(dyn StdError + 'static)) -> bool {
 /// The built-in transport: reqwest with rustls, HTTP/2, the system proxy and gzip.
 #[cfg(feature = "rustls")]
 #[derive(Clone, Debug)]
-// Note: a struct declaration carries no executable code
 pub(crate) struct ReqwestTransport {
-    // Note: a struct field carries no executable code
     client: reqwest::Client,
     body_inactivity_limit: Duration,
 }
@@ -177,9 +167,7 @@ impl ReqwestTransport {
             builder = builder.proxy(proxy);
         }
         let client = builder.build().map_err(|error| {
-            // coverage: unreachable: reqwest's client builder cannot fail with the fixed transport configuration
             crate::Error::configuration(format!("Could not create the HTTP client: {error}"))
-            // coverage: unreachable: reqwest's client builder cannot fail with the fixed transport configuration
         })?;
         Ok(Self {
             client,
@@ -191,7 +179,6 @@ impl ReqwestTransport {
 #[cfg(feature = "rustls")]
 impl Transport for ReqwestTransport {
     #[expect(
-        // Note: an attribute carries no executable code
         clippy::too_many_lines,
         reason = "the built-in transport sends one request, enforces both timeouts and decodes gzip"
     )]
@@ -221,7 +208,6 @@ impl Transport for ReqwestTransport {
                 && let Ok(value) = http::HeaderValue::from_str("gzip")
             {
                 headers.insert(http::header::ACCEPT_ENCODING, value);
-                // coverage: unreachable: the SDK never sets Accept-Encoding, so the transport adds gzip to every request
             }
             let mut reqwest_request = reqwest::Request::new(parts.method, url);
             *reqwest_request.headers_mut() = headers;
@@ -231,7 +217,6 @@ impl Transport for ReqwestTransport {
                     Ok(Ok(response)) => response,
                     Ok(Err(error)) => {
                         let kind = if error.is_timeout() {
-                            // coverage: unreachable: reqwest reports its own header timeout through the surrounding tokio timeout
                             std::io::ErrorKind::TimedOut
                         } else {
                             std::io::ErrorKind::Other

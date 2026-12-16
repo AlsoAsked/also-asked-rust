@@ -188,7 +188,6 @@ fn parse_raw(text: &str) -> Result<JsonValue, DecodeError> {
     let value = parser.value()?;
     parser.skip_whitespace();
     if parser.pos != parser.bytes.len() {
-        // coverage: unreachable: serde_json has already validated the body before the exact-token pass
         return Err(DecodeError::new("trailing characters after the JSON value"));
     }
     Ok(value)
@@ -221,8 +220,6 @@ impl Parser<'_> {
             Some(b'f') => self.literal("false", JsonValue::Bool(false)),
             Some(b'n') => self.literal("null", JsonValue::Null),
             Some(b'-' | b'0'..=b'9') => self.number(),
-            // Note: serde_json has already validated the body before the exact-token pass
-            // coverage: unreachable: serde_json has already validated the body before the exact-token pass
             _ => Err(DecodeError::new("unexpected JSON token")),
         }
     }
@@ -232,8 +229,6 @@ impl Parser<'_> {
             self.pos += text.len();
             Ok(value)
         } else {
-            // Note: serde_json has already validated the body before the exact-token pass
-            // coverage: unreachable: serde_json has already validated the body before the exact-token pass
             Err(DecodeError::new("unexpected JSON literal"))
         }
     }
@@ -249,20 +244,14 @@ impl Parser<'_> {
                     break;
                 }
                 Some(_) => self.pos += 1,
-                // Note: serde_json has already validated the body before the exact-token pass
-                // coverage: unreachable: serde_json has already validated the body before the exact-token pass
                 None => return Err(DecodeError::new("unterminated JSON string")),
             }
         }
         let token = self
             .text
             .get(start..self.pos)
-// Note: serde_json has already validated the body before the exact-token pass
-            // coverage: unreachable: serde_json has already validated the body before the exact-token pass
             .ok_or_else(|| DecodeError::new("invalid JSON string"))?;
         serde_json::from_str::<String>(token)
-// Note: serde_json has already validated the body before the exact-token pass
-            // coverage: unreachable: serde_json has already validated the body before the exact-token pass
             .map_err(|error| DecodeError::new(format!("invalid JSON string: {error}")))
     }
 
@@ -278,8 +267,6 @@ impl Parser<'_> {
         let token = self
             .text
             .get(start..self.pos)
-// Note: serde_json has already validated the body before the exact-token pass
-            // coverage: unreachable: serde_json has already validated the body before the exact-token pass
             .ok_or_else(|| DecodeError::new("invalid JSON number"))?;
         Ok(JsonValue::Number(token.to_owned()))
     }
@@ -301,8 +288,6 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(JsonValue::Array(items));
                 }
-                // Note: serde_json has already validated the body before the exact-token pass
-                // coverage: unreachable: serde_json has already validated the body before the exact-token pass
                 _ => return Err(DecodeError::new("invalid JSON array")),
             }
         }
@@ -319,15 +304,11 @@ impl Parser<'_> {
         loop {
             self.skip_whitespace();
             if self.bytes.get(self.pos) != Some(&b'"') {
-                // Note: serde_json has already validated the body before the exact-token pass
-                // coverage: unreachable: serde_json has already validated the body before the exact-token pass
                 return Err(DecodeError::new("invalid JSON object key"));
             }
             let key = self.string()?;
             self.skip_whitespace();
             if self.bytes.get(self.pos) != Some(&b':') {
-                // Note: serde_json has already validated the body before the exact-token pass
-                // coverage: unreachable: serde_json has already validated the body before the exact-token pass
                 return Err(DecodeError::new("invalid JSON object"));
             }
             self.pos += 1;
@@ -340,8 +321,6 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(JsonValue::Object(object));
                 }
-                // Note: serde_json has already validated the body before the exact-token pass
-                // coverage: unreachable: serde_json has already validated the body before the exact-token pass
                 _ => return Err(DecodeError::new("invalid JSON object")),
             }
         }

@@ -388,3 +388,32 @@ impl StdError for Error {
             .map(|cause| -> &(dyn StdError + 'static) { cause })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, ErrorFields, ErrorKind};
+
+    #[test]
+    fn api_errors_are_retryable_for_retryable_statuses() {
+        let error = Error::with_fields(
+            ErrorKind::Api,
+            "bad gateway",
+            ErrorFields {
+                status_code: Some(http::StatusCode::BAD_GATEWAY),
+                ..ErrorFields::default()
+            },
+        );
+        assert!(error.is_retryable());
+        assert!(
+            !Error::with_fields(
+                ErrorKind::Api,
+                "ssl handshake failed",
+                ErrorFields {
+                    status_code: http::StatusCode::from_u16(525).ok(),
+                    ..ErrorFields::default()
+                },
+            )
+            .is_retryable()
+        );
+    }
+}

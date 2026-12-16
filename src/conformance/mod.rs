@@ -3,7 +3,6 @@
 mod checks;
 mod clock;
 mod corpus;
-mod extra;
 mod mock;
 mod normalise;
 mod runner;
