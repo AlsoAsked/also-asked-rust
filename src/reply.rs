@@ -55,7 +55,7 @@ impl Reply {
             .object
             .as_ref()
             .and_then(|object| object.get("ray_id"))
-            .and_then(serde_json::Value::as_str)
+            .and_then(crate::json::JsonValue::as_str)
             .filter(|value| !value.is_empty() && !value.contains(','))
             .map(str::to_owned)
     }

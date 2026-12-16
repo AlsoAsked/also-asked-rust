@@ -1,8 +1,8 @@
 //! Decoding the API's JSON into the public models, following the contract's lenient rules.
 
+use crate::json::{JsonValue as Value, Map};
 use jiff::Timestamp;
 use serde::Deserialize;
-use serde_json::{Map, Value};
 
 use crate::json::{
     DecodeError, as_boolean, as_finite_number, as_int32, as_int64, as_list, as_optional_text,
@@ -23,21 +23,21 @@ pub(crate) fn parse_success(body: &[u8]) -> Result<Value, DecodeError> {
 }
 
 /// Requires a JSON object.
-fn require_object(value: &Value) -> Result<&Map<String, Value>, DecodeError> {
+fn require_object(value: &Value) -> Result<&Map, DecodeError> {
     value
         .as_object()
         .ok_or_else(|| DecodeError::new("body is not a JSON object"))
 }
 
 /// The id of a model object: a string, or a decode failure.
-fn require_id<'a>(object: &'a Map<String, Value>, what: &str) -> Result<&'a str, DecodeError> {
+fn require_id<'a>(object: &'a Map, what: &str) -> Result<&'a str, DecodeError> {
     object
         .get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| DecodeError::new(format!("response has no {what} id")))
 }
 
-fn decode_coordinates(object: &Map<String, Value>) -> Option<Coordinates> {
+fn decode_coordinates(object: &Map) -> Option<Coordinates> {
     let latitude = as_finite_number(object.get("latitude"))?;
     let longitude = as_finite_number(object.get("longitude"))?;
     Some(Coordinates {
@@ -122,7 +122,7 @@ struct SearchBase {
     cached_at: Option<Timestamp>,
 }
 
-fn decode_search_base(object: &Map<String, Value>) -> Result<SearchBase, DecodeError> {
+fn decode_search_base(object: &Map) -> Result<SearchBase, DecodeError> {
     let id = require_id(object, "search")?.to_owned();
     Ok(SearchBase {
         id,
@@ -254,7 +254,7 @@ pub(crate) fn decode_field_errors(value: Option<&Value>) -> Vec<FieldError> {
 /// The `status` of an error body when it's a string, plus the object when it's one.
 pub(crate) struct TypedBody {
     pub error_type: Option<String>,
-    pub object: Option<Map<String, Value>>,
+    pub object: Option<Map>,
 }
 
 /// Reads an error body leniently: anything that isn't JSON or isn't an object is untyped.
@@ -279,46 +279,18 @@ pub(crate) fn typed_body(body: &[u8]) -> TypedBody {
 
 /// Canonical JSON text for comparing subtrees: object keys sorted, no whitespace.
 fn canonical(value: &Value) -> String {
-    match value {
-        Value::Object(object) => {
-            let mut entries: Vec<(&String, &Value)> = object.iter().collect();
-            entries.sort_by_key(|(key, _)| *key);
-            let mut text = String::from("{");
-            for (index, (key, item)) in entries.iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                text.push_str(&serde_json::to_string(key).unwrap_or_default());
-                text.push(':');
-                text.push_str(&canonical(item));
-            }
-            text.push('}');
-            text
-        }
-        Value::Array(items) => {
-            let mut text = String::from("[");
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                text.push_str(&canonical(item));
-            }
-            text.push(']');
-            text
-        }
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
+    value.canonical()
 }
 
-fn child_objects(result: &Map<String, Value>) -> Vec<Map<String, Value>> {
+fn child_objects(result: &Map) -> Vec<Map> {
     as_list(result.get("results"))
         .iter()
-        .filter_map(Value::as_object)
+        .filter_map(|item| item.as_object())
         .cloned()
         .collect()
 }
 
-fn descendant_objects(result: &Map<String, Value>) -> Vec<Map<String, Value>> {
+fn descendant_objects(result: &Map) -> Vec<Map> {
     let mut out = Vec::new();
     for child in child_objects(result) {
         let descendants = descendant_objects(&child);
@@ -328,21 +300,26 @@ fn descendant_objects(result: &Map<String, Value>) -> Vec<Map<String, Value>> {
     out
 }
 
-fn subtree_size(result: &Map<String, Value>) -> usize {
+fn subtree_size(result: &Map) -> usize {
     1 + child_objects(result)
         .iter()
         .map(subtree_size)
         .sum::<usize>()
 }
 
-fn with_positions(results: &[Map<String, Value>], parent: &[i64], out: &mut Vec<Value>) {
+fn with_positions(results: &[Map], parent: &[i64], out: &mut Vec<Value>) {
     for (index, result) in results.iter().enumerate() {
         let mut position: Vec<i64> = parent.to_vec();
         position.push(i64::try_from(index + 1).unwrap_or(i64::MAX));
         let mut copy = result.clone();
         copy.insert(
             "position".to_owned(),
-            Value::Array(position.iter().map(|part| Value::from(*part)).collect()),
+            Value::Array(
+                position
+                    .iter()
+                    .map(|part| Value::Number(part.to_string()))
+                    .collect(),
+            ),
         );
         let children = child_objects(result);
         let mut rebuilt = Vec::new();
@@ -353,10 +330,7 @@ fn with_positions(results: &[Map<String, Value>], parent: &[i64], out: &mut Vec<
 }
 
 /// Checks that every results item is an object and all child lists are lists; returns clones.
-fn checked_results(
-    value: Option<&Value>,
-    where_: &str,
-) -> Result<Vec<Map<String, Value>>, DecodeError> {
+fn checked_results(value: Option<&Value>, where_: &str) -> Result<Vec<Map>, DecodeError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -380,7 +354,7 @@ fn checked_results(
 }
 
 /// Keeps the real top-level results of a v1 body by multiset subtraction.
-fn v1_roots(results: &[Map<String, Value>]) -> Vec<Value> {
+fn v1_roots(results: &[Map]) -> Vec<Value> {
     let mut order: Vec<(usize, usize, String)> = results
         .iter()
         .enumerate()
@@ -409,7 +383,7 @@ fn v1_roots(results: &[Map<String, Value>]) -> Vec<Value> {
             *owed.entry(descendant_key).or_insert(0) += 1;
         }
     }
-    let kept: Vec<Map<String, Value>> = results
+    let kept: Vec<Map> = results
         .iter()
         .enumerate()
         .filter(|(index, _)| !copies.contains(index))
@@ -421,7 +395,7 @@ fn v1_roots(results: &[Map<String, Value>]) -> Vec<Value> {
 }
 
 /// Rewrites a v1 webhook body into the v1.1 shape the decoder reads.
-fn normalise_v1(mut body: Map<String, Value>) -> Result<Map<String, Value>, DecodeError> {
+fn normalise_v1(mut body: Map) -> Result<Map, DecodeError> {
     let queries_value = body.get("queries").cloned();
     if let Some(value) = queries_value.as_ref()
         && !value.is_null()
@@ -432,8 +406,7 @@ fn normalise_v1(mut body: Map<String, Value>) -> Result<Map<String, Value>, Deco
     let queries = queries_value
         .as_ref()
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map_or_else(Vec::new, <[Value]>::to_vec);
     let mut normalised = Vec::with_capacity(queries.len());
     for (index, query) in queries.iter().enumerate() {
         let Some(object) = query.as_object() else {
@@ -468,7 +441,10 @@ fn normalise_v1(mut body: Map<String, Value>) -> Result<Map<String, Value>, Deco
 
 /// Decodes an authentic webhook body into its event envelope.
 pub(crate) fn decode_webhook(raw: &[u8]) -> Result<WebhookEvent, DecodeError> {
-    let value = parse_json(raw)?;
+    decode_webhook_value(parse_json(raw)?)
+}
+
+fn decode_webhook_value(value: Value) -> Result<WebhookEvent, DecodeError> {
     let Value::Object(mut body) = value else {
         return Err(DecodeError::new("webhook body is not a JSON object"));
     };
@@ -543,7 +519,6 @@ impl<'de> Deserialize<'de> for Account {
 impl<'de> Deserialize<'de> for WebhookEvent {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;
-        let bytes = serde_json::to_vec(&value).map_err(serde::de::Error::custom)?;
-        decode_webhook(&bytes).map_err(serde::de::Error::custom)
+        decode_webhook_value(value).map_err(serde::de::Error::custom)
     }
 }

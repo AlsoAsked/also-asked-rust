@@ -14,7 +14,6 @@ use std::time::Instant;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, StatusCode};
 use jiff::Timestamp;
-use serde_json::Value;
 
 use crate::conformance::clock::VirtualClock;
 use crate::conformance::corpus::Contract;
@@ -27,7 +26,7 @@ use crate::exchange::{
     CallBounds, Exchange, LastSent, Request, SearchCall, SearchPayload, SearchState, lock_state,
 };
 use crate::failures::FailureBuilder;
-use crate::json::{as_integer_in_range, exact_integer, redact};
+use crate::json::{JsonValue, as_integer_in_range, exact_integer, redact};
 use crate::messages::{deleted_message, wait_timeout_message};
 use crate::models::{ResponseMeta, Search, SearchPage, SearchSummary};
 use crate::reply::Reply;
@@ -183,12 +182,12 @@ fn json_number_edges() {
     assert_eq!(redact("hello secret", "secret"), "hello [redacted]");
     assert_eq!(redact("unchanged", ""), "unchanged");
     assert_eq!(redact("unchanged", "secret"), "unchanged");
-    let value: Value = serde_json::from_str("2147483648").unwrap_or(Value::Null);
+    let value: JsonValue = serde_json::from_str("2147483648").unwrap_or(JsonValue::Null);
     assert_eq!(
         as_integer_in_range(Some(&value), i128::from(i32::MIN), i128::from(i32::MAX) + 1),
         None
     );
-    let value: Value = serde_json::from_str("2147483647.0").unwrap_or(Value::Null);
+    let value: JsonValue = serde_json::from_str("2147483647.0").unwrap_or(JsonValue::Null);
     assert_eq!(
         as_integer_in_range(Some(&value), i128::from(i32::MIN), i128::from(i32::MAX) + 1),
         Some(2_147_483_647)
@@ -204,16 +203,16 @@ fn decode_edges() {
         "results": [1],
         "deleted": true
     });
-    let search = decode_search_value(&search_wire, None).unwrap_or_else(|_| {
-        decode_search_value(&serde_json::json!({"id": "x"}), None)
+    let search = decode_search_value(&JsonValue::from(search_wire), None).unwrap_or_else(|_| {
+        decode_search_value(&JsonValue::from(serde_json::json!({"id": "x"})), None)
             .unwrap_or_else(|_| unreachable!())
     });
     assert_eq!(search.id, "9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba");
     let with_child = decode_search_value(
-        &serde_json::json!({
+        &JsonValue::from(serde_json::json!({
             "id": "x",
             "queries": [{"term": "a", "results": [1, {"question": "q", "results": [2]}]}]
-        }),
+        })),
         None,
     );
     assert!(with_child.is_ok());
@@ -241,8 +240,14 @@ fn decode_edges() {
     let event: Result<crate::WebhookEvent, _> =
         serde_json::from_str(r#"{"id":"x","event_id":"e"}"#);
     assert!(event.is_ok());
-    let _ = decode_account_value(&serde_json::json!({"id": "x"}), ResponseMeta::default());
-    let _ = decode_page_value(&serde_json::json!({"results": []}), ResponseMeta::default());
+    let _ = decode_account_value(
+        &JsonValue::from(serde_json::json!({"id": "x"})),
+        ResponseMeta::default(),
+    );
+    let _ = decode_page_value(
+        &JsonValue::from(serde_json::json!({"results": []})),
+        ResponseMeta::default(),
+    );
 }
 
 #[test]

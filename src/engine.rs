@@ -534,7 +534,7 @@ impl crate::client::Inner {
             .reply
             .typed()
             .object
-            .and_then(|object| object.get("deleted").and_then(Value::as_bool))
+            .and_then(|object| object.get("deleted").and_then(|value| value.as_bool()))
             == Some(true)
     }
 }

@@ -4,7 +4,7 @@ use core::fmt;
 use core::time::Duration;
 use std::error::Error as StdError;
 
-use serde_json::Value;
+use crate::json::{JsonValue as Value, Map};
 
 use crate::IdempotencyKey;
 use crate::decode::decode_field_errors;
@@ -98,7 +98,7 @@ impl FailureBuilder<'_> {
     fn untyped_message(
         &self,
         reply: &Reply,
-        body: Option<&serde_json::Map<String, Value>>,
+        body: Option<&Map>,
         retry_after: Option<Duration>,
     ) -> String {
         let status = reply.status;
@@ -111,7 +111,7 @@ impl FailureBuilder<'_> {
                     || "unknown".to_owned(),
                     |value| match value {
                         Value::String(text) => redact(text, self.secret),
-                        Value::Number(number) => number.to_string(),
+                        Value::Number(token) => token.clone(),
                         _ => "unknown".to_owned(),
                     },
                 );
@@ -156,7 +156,7 @@ impl FailureBuilder<'_> {
         kind: ErrorKind,
         typed_message: Option<&str>,
         reply: &Reply,
-        body: Option<&serde_json::Map<String, Value>>,
+        body: Option<&Map>,
         retry_after: Option<Duration>,
     ) -> String {
         if kind != ErrorKind::RateLimit {

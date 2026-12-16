@@ -3,6 +3,7 @@
 use core::fmt;
 
 use jiff::Timestamp;
+use serde::ser::{SerializeMap, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -17,7 +18,7 @@ use crate::{
 /// truncated, and its offset conversion must stay in years 0001 through 9999; any other form counts
 /// as missing: `None`, or the Unix epoch where the field isn't an `Option`.
 #[non_exhaustive]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 #[expect(
     clippy::partial_pub_fields,
     reason = "queries_present records whether the wire queries field was non-null, which the public fields can't express"
@@ -52,10 +53,8 @@ pub struct Search {
     pub queries: Vec<Query>,
     /// The metadata of the response this search came from; `None` on a search parsed from a webhook
     /// event.
-    #[serde(skip)]
     pub meta: Option<ResponseMeta>,
     /// Whether the wire `queries` was non-null, which `is_complete` needs for an unknown status.
-    #[serde(skip)]
     pub(crate) queries_present: bool,
 }
 
@@ -88,10 +87,88 @@ impl Search {
     }
 }
 
+fn serialize_search_fields<S: SerializeMap>(map: &mut S, search: &Search) -> Result<(), S::Error> {
+    map.serialize_entry("id", &search.id)?;
+    map.serialize_entry("language", &search.language)?;
+    map.serialize_entry("region", &search.region)?;
+    if let Some(coordinates) = &search.coordinates {
+        map.serialize_entry("latitude", &coordinates.latitude)?;
+        map.serialize_entry("longitude", &coordinates.longitude)?;
+    }
+    map.serialize_entry("status", &search.status)?;
+    map.serialize_entry("deleted", &search.deleted)?;
+    map.serialize_entry("depth", &search.depth)?;
+    map.serialize_entry("cached", &search.cached)?;
+    map.serialize_entry("created_at", &search.created_at)?;
+    map.serialize_entry("updated_at", &search.updated_at)?;
+    map.serialize_entry("cached_at", &search.cached_at)?;
+    if search.queries_present || !search.queries.is_empty() {
+        map.serialize_entry("queries", &search.queries)?;
+    } else {
+        map.serialize_entry("queries", &Option::<Vec<Query>>::None)?;
+    }
+    Ok(())
+}
+
+fn serialize_summary_fields<S: SerializeMap>(
+    map: &mut S,
+    summary: &SearchSummary,
+) -> Result<(), S::Error> {
+    map.serialize_entry("id", &summary.id)?;
+    map.serialize_entry("language", &summary.language)?;
+    map.serialize_entry("region", &summary.region)?;
+    if let Some(coordinates) = &summary.coordinates {
+        map.serialize_entry("latitude", &coordinates.latitude)?;
+        map.serialize_entry("longitude", &coordinates.longitude)?;
+    }
+    map.serialize_entry("status", &summary.status)?;
+    map.serialize_entry("deleted", &summary.deleted)?;
+    map.serialize_entry("depth", &summary.depth)?;
+    map.serialize_entry("cached", &summary.cached)?;
+    map.serialize_entry("created_at", &summary.created_at)?;
+    map.serialize_entry("updated_at", &summary.updated_at)?;
+    map.serialize_entry("cached_at", &summary.cached_at)?;
+    map.serialize_entry("terms", &summary.terms)?;
+    Ok(())
+}
+
+impl Serialize for Search {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        serialize_search_fields(&mut map, self)?;
+        map.end()
+    }
+}
+
+impl Serialize for SearchSummary {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        serialize_summary_fields(&mut map, self)?;
+        map.end()
+    }
+}
+
+impl Serialize for WebhookEvent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(event_id) = &self.event_id {
+            map.serialize_entry("event_id", event_id)?;
+        }
+        if let Some(event_type) = &self.event_type {
+            map.serialize_entry("event_type", event_type)?;
+        }
+        if let Some(environment) = &self.environment {
+            map.serialize_entry("environment", environment)?;
+        }
+        serialize_search_fields(&mut map, &self.search)?;
+        map.end()
+    }
+}
+
 /// A search in the search history, without its queries. The API reference calls this schema
 /// `Search`.
 #[non_exhaustive]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct SearchSummary {
     /// The search ID: 32 letters and digits.
     pub id: String,
@@ -274,7 +351,7 @@ impl fmt::Debug for Account {
 
 /// A verified webhook event, from [`verify_webhook`](crate::verify_webhook).
 #[non_exhaustive]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct WebhookEvent {
     /// The event ID, the same on every retry of one delivery; deduplicate on it. `None` for a v1
     /// body.
@@ -283,7 +360,6 @@ pub struct WebhookEvent {
     pub format: WebhookFormat,
     /// The event type from the signed body (wire `event_type`); `None` for a v1 body. Branch on
     /// `search.status` instead.
-    #[serde(rename = "event_type")]
     pub event_type: Option<WebhookEventType>,
     /// Live or sandbox, from the signed body; `None` for a v1 body. Ignore an event from the other
     /// environment.

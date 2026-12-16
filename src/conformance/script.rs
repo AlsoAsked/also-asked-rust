@@ -14,6 +14,8 @@ use jiff::Timestamp;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::json::JsonValue;
+
 use crate::conformance::clock::VirtualClock;
 use crate::conformance::corpus::{LIVE_KEY, SANDBOX_KEY, base64_decode, reply_body};
 use crate::conformance::normalise::is_uuid4;
@@ -304,28 +306,29 @@ fn query_map(query: Option<&str>) -> Option<HashMap<String, String>> {
     clippy::float_cmp,
     reason = "JSON numbers compare by their exact f64 value"
 )]
-fn json_exact(actual: &Value, expected: &Value) -> bool {
+fn json_exact(actual: &JsonValue, expected: &JsonValue) -> bool {
     match (actual, expected) {
-        (Value::Number(left), Value::Number(right)) => left
-            .as_f64()
-            .zip(right.as_f64())
+        (JsonValue::Number(left), JsonValue::Number(right)) => left
+            .parse::<f64>()
+            .ok()
+            .zip(right.parse::<f64>().ok())
             .is_some_and(|(left, right)| left == right),
-        (Value::Array(left), Value::Array(right)) => {
+        (JsonValue::Array(left), JsonValue::Array(right)) => {
             left.len() == right.len()
                 && left
                     .iter()
                     .zip(right.iter())
                     .all(|(left, right)| json_exact(left, right))
         }
-        (Value::Object(left), Value::Object(right)) => {
+        (JsonValue::Object(left), JsonValue::Object(right)) => {
             left.len() == right.len()
                 && left.iter().all(|(key, value)| {
                     right.get(key).is_some_and(|other| json_exact(value, other))
                 })
         }
-        (Value::String(left), Value::String(right)) => left == right,
-        (Value::Bool(left), Value::Bool(right)) => left == right,
-        (Value::Null, Value::Null) => true,
+        (JsonValue::String(left), JsonValue::String(right)) => left == right,
+        (JsonValue::Bool(left), JsonValue::Bool(right)) => left == right,
+        (JsonValue::Null, JsonValue::Null) => true,
         _ => false,
     }
 }
@@ -471,7 +474,8 @@ fn check_exchange(
             .and_then(|body| body.get("json"))
             .cloned()
             .unwrap_or(Value::Null);
-        let actual = parse_json(body).unwrap_or(Value::Null);
+        let actual = parse_json(body).unwrap_or(JsonValue::Null);
+        let wanted = JsonValue::from(wanted);
         if !json_exact(&actual, &wanted) {
             problems.push(format!("body {actual} != {wanted}"));
         }
