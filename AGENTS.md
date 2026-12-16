@@ -8,4 +8,4 @@
 - Framework examples live in the separate crate `examples/Cargo.toml`, with its own lockfile; never add a framework
   to the SDK's `Cargo.toml`.
 - `CHANGELOG.md` is for people skimming a release: one short line per change, saying what changed for the user,
-  with no edge cases, mechanism or test detail. That detail goes in `INTERNAL_CHANGELOG.md`, in the same commit.
+  with no edge cases, mechanism or test detail.
