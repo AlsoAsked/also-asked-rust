@@ -25,6 +25,5 @@ The MSRV, Rust 1.88 today, rises only in a minor release, and never to a Rust re
 
 ## Verifying a release
 
-Nothing is released yet. Releases will carry a GitHub artifact attestation of the `.crate`, checked with
-`gh attestation verify` (gh 2.102.0 or later). Builds run on AlsoAsked's own runners, so `--deny-self-hosted-runners`
-rejects them.
+Nothing is released yet. Releases will be published to crates.io through trusted publishing; compare the `.crate`
+download's checksum with the one crates.io lists for the version.

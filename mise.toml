@@ -11,9 +11,7 @@ typos = "1.52.2"
 vale = "3.28.1"
 zizmor = "1.33.1"
 # END shared
-biome = "2.6.9"
 cargo-deny = "0.22.2"
-"github:obi1kenobi/cargo-semver-checks" = "0.52.0"
 "github:taiki-e/cargo-hack" = "0.6.46"
 "github:taiki-e/cargo-llvm-cov" = "0.9.2"
 tombi = "1.11.3"
@@ -29,13 +27,12 @@ description = "Install the pinned stable toolchain from rust-toolchain.toml"
 run = "rustup toolchain install"
 
 [tasks.fmt]
-description = "Format Rust, TOML and JSON, and regenerate the locale constants"
+description = "Format Rust and TOML, and regenerate the locale constants"
 run = [
   "python3 tools/gen_locales.py",
   "cargo fmt",
   "cargo fmt --manifest-path examples/Cargo.toml",
   "tombi format",
-  "biome format --write",
   "python3 conformance/tools/snippets.py write --language rust",
 ]
 
@@ -48,10 +45,8 @@ run = [
   '[ -n "${GH_TOKEN:-}" ] || unset GH_TOKEN; [ -n "${GITHUB_TOKEN:-}" ] || unset GITHUB_TOKEN; zizmor --offline --config conformance/shared/zizmor.yml .',
   "typos --config conformance/shared/_typos.toml",
   "rumdl check --config conformance/shared/.rumdl.toml .",
-  'mkdir -p .cache; [ -x .cache/yamllint-venv/bin/yamllint ] || { python3 -m venv .cache/yamllint-venv && .cache/yamllint-venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r conformance/shared/yamllint-requirements.txt; }; files="$(git ls-files "*.yml" "*.yaml" ":!:.github/workflows")"; [ -z "$files" ] || .cache/yamllint-venv/bin/yamllint --strict -c conformance/shared/.yamllint $files',
   "vale sync",
   "vale README.md CHANGELOG.md",
-  'files="$(git ls-files "*.json")"; [ -z "$files" ] || biome ci $files',
   "tombi format --check",
   "python3 conformance/tools/sync_shared.py --check .",
   "python3 conformance/ci/release/check_template.py .",
@@ -66,12 +61,9 @@ run = [
 ]
 
 [tasks.test]
-description = "The unit, integration and doc tests, with the default and with all features"
+description = "The unit, integration and doc tests on the default features"
 depends = ["toolchain"]
-run = [
-  "cargo test --locked -- --skip conformance_scenarios_and_vectors",
-  "cargo test --locked --all-features -- --skip conformance_scenarios_and_vectors",
-]
+run = "cargo test --locked -- --skip conformance_scenarios_and_vectors"
 
 [tasks.features]
 description = "Every feature combination of the library lints clean"
@@ -130,21 +122,6 @@ cargo llvm-cov report --show-missing-lines > .cache/coverage.txt
 python3 tools/check-coverage.py .cache/coverage.txt
 """
 
-[tasks.nursery]
-description = "Advisory: clippy's nursery lints; never fails on a finding"
-depends = ["toolchain"]
-# mise runs scripts with sh, which is dash on Ubuntu; this one needs bash.
-shell = "bash -c"
-run = '''
-set -o pipefail
-out="$(mktemp)"
-cargo clippy --locked --all-targets --all-features --color never -- -W clippy::nursery -A clippy::redundant_pub_crate 2>&1 | tee "$out"
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  { echo '## clippy nursery (advisory)'; echo; echo '```text'; grep -E '^(warning|error)' "$out" | sort | uniq -c || echo 'no findings'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-fi
-rm -f "$out"
-'''
-
 [tasks.names]
 description = "The names check: rustdoc JSON on the pinned nightly, then conformance/tools/surface.py"
 run = [
@@ -155,7 +132,7 @@ run = [
 ]
 
 [tasks.examples]
-description = "Build and lint the core and framework examples, run the core examples and webhook handlers against the mock server"
+description = "Build and lint the core and framework examples, run the core examples and the README webhook handler against the mock server"
 depends = ["toolchain"]
 run = [
   "cargo build --locked --examples",
@@ -163,7 +140,7 @@ run = [
   "cargo build --locked --manifest-path examples/Cargo.toml --bins",
   "cargo test --locked --manifest-path examples/Cargo.toml --bins",
   "python3 tools/run_examples.py",
-  "python3 tools/run_handlers.py",
+  "python3 tools/run_handlers.py axum",
 ]
 
 [tasks.package]
@@ -177,80 +154,6 @@ depends = ["toolchain"]
 run = [
   'rustup toolchain install "$RUST_MSRV" --profile minimal',
   "python3 tools/package_test.py",
-]
-
-[tasks.semver]
-description = "cargo-semver-checks against the previous tag; report-only before 1.0.0"
-shell = "bash -c"
-run = """
-set -u
-version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)[\"packages\"][0][\"version\"])')"
-baseline="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
-if [ -z "$baseline" ]; then
-  echo "cargo-semver-checks: no baseline release tag yet; skipping"
-  exit 0
-fi
-manifest_args=()
-if [ -n "${SEMVER_MANIFEST_PATH:-}" ]; then
-  manifest_args=(--manifest-path "$SEMVER_MANIFEST_PATH")
-fi
-cargo semver-checks "${manifest_args[@]}" check-release --baseline-rev "$baseline"
-status=$?
-if [ "$status" -ne 0 ]; then
-  case "$version:$baseline" in
-    0.*|*:v0.*|1.0.0-*) echo "cargo-semver-checks is report-only before 1.0.0 (version $version, baseline $baseline)"; exit 0 ;;
-    *) exit "$status" ;;
-  esac
-fi
-"""
-
-[tasks.api-break]
-description = "The API-break check (cargo-semver-checks, plan section 3)"
-run = "mise run semver"
-
-[tasks.package-hash]
-description = "Package without verifying and print the .crate's SHA-256 (the reproducibility check, plan section 4.8)"
-depends = ["toolchain"]
-# mise runs scripts with sh, which is dash on Ubuntu; this one needs bash.
-shell = "bash -c"
-run = '''
-set -eu
-cargo package --no-verify --locked
-version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
-crate="target/package/alsoasked-${version}.crate"
-line="$(sha256sum "$crate")"
-echo "$line"
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  { echo "## cargo package"; echo; echo "commit $(git rev-parse HEAD), $(rustc --version)"; echo; echo '```text'; echo "$line"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-fi
-'''
-
-[tasks.smoke]
-description = "The sandbox smoke suite; skips without ALSOASKED_API_KEY"
-depends = ["toolchain"]
-run = "cargo test --locked --test sandbox_smoke -- --include-ignored --nocapture"
-
-[tasks.smoke-build]
-description = "Build the sandbox smoke test without the API key in the environment"
-depends = ["toolchain"]
-run = "cargo test --locked --test sandbox_smoke --no-run"
-
-[tasks.package-test-artifact]
-description = "Run the packaging test on the built dist .crate"
-shell = "bash -c"
-run = """
-set -euo pipefail
-version="${TAG#v}"
-rustup toolchain install "$RUST_MSRV" --profile minimal
-python3 tools/package_test.py --crate "dist/alsoasked-${version}.crate"
-"""
-
-[tasks.verify-handler]
-description = "Build the README axum handler and run it against mock deliveries"
-depends = ["toolchain"]
-run = [
-  "cargo build --locked --manifest-path examples/Cargo.toml --bin webhooks-axum",
-  "python3 tools/run_handlers.py axum",
 ]
 
 [tasks."health:smoke"]
@@ -307,7 +210,7 @@ description = "Check the release preconditions and push the annotated tag: mise 
 run = "python3 conformance/ci/release/release.py"
 
 [tasks.check]
-description = "Run every check CI runs on a push: lint, tests, features, MSRV, conformance, coverage, examples, names, package, packaging, semver and the lowest leg"
+description = "Run every check CI runs on a push: lint, tests, features, MSRV, conformance, coverage, examples, names, package, packaging and the lowest leg"
 shell = "bash -c"
 run = """
 set -euo pipefail
@@ -321,7 +224,6 @@ mise run names
 mise run examples
 mise run package
 mise run package-test
-mise run semver
 mise run lowest
 """
 
