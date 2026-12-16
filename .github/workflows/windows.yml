@@ -1,0 +1,54 @@
+name: Windows
+
+# The Windows Rust job (plan section 3): the default-feature tests and the wire cases against the mock server on
+# the RunsOn Windows image, because aws-lc-rs needs a C build there. It runs on a push to main that touches code,
+# tests, tools, build files or the conformance pin (a docs-only push skips it), in every release's verify stage, and
+# by hand. Python comes from actions/setup-python, as for .NET's net481 job.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - src/**
+      - tests/**
+      - examples/**
+      - tools/**
+      - conformance
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - mise.toml
+      - mise.lock
+      - .github/workflows/windows.yml
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: windows
+    # The RunsOn Windows image with the larger label (plan sections 3 and 4.1).
+    runs-on: runs-on=${{ github.run_id }}/image=windows25-full-x64/cpu=4/ram=16/family=m7a+m7i+c7a+c7i/spot=false/retry=false
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Git for Windows defaults to core.autocrlf=true, which would add CR bytes to byte-exact reply bodies.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Fetch the conformance tags
+        run: git -C conformance fetch --quiet --depth=1 origin 'refs/tags/contract-*:refs/tags/contract-*'
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12.10
+      - name: Test on Windows
+        run: cargo test --locked

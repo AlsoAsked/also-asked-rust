@@ -14,9 +14,15 @@ concurrency:
   cancel-in-progress: true
 # END template: top
 
+# BEGIN template: coverage-floor
+env:
+  COVERAGE_FLOOR: "90"
+  COVERAGE_CRITICAL_FLOOR: "100"
+# END template: coverage-floor
+
+# Rust jobs use the larger RunsOn label (plan section 4.1). The toolchain comes from the image's rustup:
+# each mise task installs the version it needs (rust-toolchain.toml, the MSRV or the pinned nightly).
 jobs:
-  # Rust jobs use the larger RunsOn label (plan section 4.1). The toolchain comes from the image's rustup: each mise
-  # task installs the version it needs (rust-toolchain.toml, the MSRV or the pinned nightly).
   lint:
     name: lint
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -55,7 +61,6 @@ jobs:
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run lint
-
   test:
     name: test
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -94,7 +99,93 @@ jobs:
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run test
-
+  conformance:
+    name: conformance results
+    runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
+    timeout-minutes: 15
+    steps:
+      # BEGIN template: checkout
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      # END template: checkout
+      # BEGIN template: install-mise
+      - name: Install mise
+        env:
+          MISE_VERSION: v2026.11.14
+          MISE_SHA256: 6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+        run: |
+          bin="$RUNNER_TEMP/mise-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -m 120 -o "$bin/mise" \
+            "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"
+          echo "${MISE_SHA256}  $bin/mise" | sha256sum -c -
+          chmod 0755 "$bin/mise"
+          echo "$bin" >> "$GITHUB_PATH"
+      # END template: install-mise
+      # BEGIN template: install-tools
+      - name: Install tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MISE_LOCKED_VERIFY_PROVENANCE: "true"
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise install --locked
+      # END template: install-tools
+      # BEGIN template: mock-server
+      - name: Start the mock server
+        run: |
+          python3 conformance/mock/server.py --port 0 --port-file "$RUNNER_TEMP/mock-port" > "$RUNNER_TEMP/mock.log" 2>&1 &
+          for _ in $(seq 50); do
+            [ -s "$RUNNER_TEMP/mock-port" ] && break
+            sleep 0.1
+          done
+          [ -s "$RUNNER_TEMP/mock-port" ] || { cat "$RUNNER_TEMP/mock.log"; exit 1; }
+          echo "ALSOASKED_MOCK_URL=http://127.0.0.1:$(cat "$RUNNER_TEMP/mock-port")" >> "$GITHUB_ENV"
+      # END template: mock-server
+      - name: Conformance passes and results check
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise run conformance
+  coverage:
+    name: coverage
+    runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
+    timeout-minutes: 15
+    steps:
+      # BEGIN template: checkout
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      # END template: checkout
+      # BEGIN template: install-mise
+      - name: Install mise
+        env:
+          MISE_VERSION: v2026.11.14
+          MISE_SHA256: 6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+        run: |
+          bin="$RUNNER_TEMP/mise-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -m 120 -o "$bin/mise" \
+            "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"
+          echo "${MISE_SHA256}  $bin/mise" | sha256sum -c -
+          chmod 0755 "$bin/mise"
+          echo "$bin" >> "$GITHUB_PATH"
+      # END template: install-mise
+      # BEGIN template: install-tools
+      - name: Install tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MISE_LOCKED_VERIFY_PROVENANCE: "true"
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise install --locked
+      # END template: install-tools
+      - name: Coverage floors
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise run coverage
   features:
     name: features
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -133,7 +224,6 @@ jobs:
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run features
-
   msrv:
     name: msrv
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -168,11 +258,48 @@ jobs:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise install --locked
       # END template: install-tools
-      - name: Build the library on the MSRV
+      - name: Tests and feature build on the MSRV
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run msrv
-
+  lowest:
+    name: lowest dependency leg
+    runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
+    timeout-minutes: 15
+    steps:
+      # BEGIN template: checkout
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      # END template: checkout
+      # BEGIN template: install-mise
+      - name: Install mise
+        env:
+          MISE_VERSION: v2026.11.14
+          MISE_SHA256: 6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+        run: |
+          bin="$RUNNER_TEMP/mise-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -m 120 -o "$bin/mise" \
+            "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"
+          echo "${MISE_SHA256}  $bin/mise" | sha256sum -c -
+          chmod 0755 "$bin/mise"
+          echo "$bin" >> "$GITHUB_PATH"
+      # END template: install-mise
+      # BEGIN template: install-tools
+      - name: Install tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MISE_LOCKED_VERIFY_PROVENANCE: "true"
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise install --locked
+      # END template: install-tools
+      - name: Lowest dependency versions, then tests on stable
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise run lowest
   nursery:
     name: nursery (advisory)
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -207,11 +334,48 @@ jobs:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise install --locked
       # END template: install-tools
-      - name: Clippy nursery lints, written to the job summary
+      - name: Clippy nursery lints
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run nursery
-
+  semver:
+    name: semver (report-only before 1.0.0)
+    runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
+    timeout-minutes: 15
+    steps:
+      # BEGIN template: checkout
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      # END template: checkout
+      # BEGIN template: install-mise
+      - name: Install mise
+        env:
+          MISE_VERSION: v2026.11.14
+          MISE_SHA256: 6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+        run: |
+          bin="$RUNNER_TEMP/mise-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -m 120 -o "$bin/mise" \
+            "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"
+          echo "${MISE_SHA256}  $bin/mise" | sha256sum -c -
+          chmod 0755 "$bin/mise"
+          echo "$bin" >> "$GITHUB_PATH"
+      # END template: install-mise
+      # BEGIN template: install-tools
+      - name: Install tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MISE_LOCKED_VERIFY_PROVENANCE: "true"
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise install --locked
+      # END template: install-tools
+      - name: cargo-semver-checks
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise run semver
   names:
     name: names
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -250,7 +414,6 @@ jobs:
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run names
-
   examples:
     name: examples
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -285,11 +448,10 @@ jobs:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise install --locked
       # END template: install-tools
-      - name: Build the core and framework examples
+      - name: Build, lint and run the examples and webhook handlers
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run examples
-
   package:
     name: package
     runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
@@ -328,15 +490,49 @@ jobs:
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run package
-
-  # The same commit packaged on two runners of different instance families; each prints the .crate's SHA-256 to its
-  # job summary, to compare with the owner's machine (plan section 4.8, R2-14).
+  package-test:
+    name: package-test
+    runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
+    timeout-minutes: 15
+    steps:
+      # BEGIN template: checkout
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      # END template: checkout
+      # BEGIN template: install-mise
+      - name: Install mise
+        env:
+          MISE_VERSION: v2026.11.14
+          MISE_SHA256: 6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+        run: |
+          bin="$RUNNER_TEMP/mise-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -m 120 -o "$bin/mise" \
+            "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"
+          echo "${MISE_SHA256}  $bin/mise" | sha256sum -c -
+          chmod 0755 "$bin/mise"
+          echo "$bin" >> "$GITHUB_PATH"
+      # END template: install-mise
+      # BEGIN template: install-tools
+      - name: Install tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MISE_LOCKED_VERIFY_PROVENANCE: "true"
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise install --locked
+      # END template: install-tools
+      - name: Packaging test on the MSRV
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise run package-test
   package-hash:
     name: package-hash (${{ matrix.family }})
     strategy:
       fail-fast: false
       matrix:
-        # AMD and Intel; each has a 4 vCPU, 16 GiB size (c7a and c7i have no 16 GiB size at 4 vCPUs).
         family:
           - m7a
           - m7i
@@ -376,7 +572,47 @@ jobs:
         env:
           MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
         run: mise run package-hash
-
+  smoke:
+    name: sandbox smoke
+    runs-on: runs-on=${{ github.run_id }}/cpu=4/ram=16/family=m7a+m7i+c7a+c7i
+    timeout-minutes: 15
+    environment: sandbox
+    env:
+      ALSOASKED_API_KEY: ${{ secrets.ALSOASKED_API_KEY }}
+    steps:
+      # BEGIN template: checkout
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      # END template: checkout
+      # BEGIN template: install-mise
+      - name: Install mise
+        env:
+          MISE_VERSION: v2026.11.14
+          MISE_SHA256: 6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6
+        run: |
+          bin="$RUNNER_TEMP/mise-bin"
+          mkdir -p "$bin"
+          curl -fsSL --proto '=https' -m 120 -o "$bin/mise" \
+            "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64"
+          echo "${MISE_SHA256}  $bin/mise" | sha256sum -c -
+          chmod 0755 "$bin/mise"
+          echo "$bin" >> "$GITHUB_PATH"
+      # END template: install-mise
+      # BEGIN template: install-tools
+      - name: Install tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MISE_LOCKED_VERIFY_PROVENANCE: "true"
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise install --locked
+      # END template: install-tools
+      - name: Sandbox smoke
+        env:
+          MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+        run: mise run smoke
   # BEGIN template: ci-passed
   ci-passed:
     name: ci-passed
@@ -396,10 +632,16 @@ jobs:
     needs:
       - lint
       - test
+      - conformance
+      - coverage
       - features
       - msrv
+      - lowest
       - nursery
+      - semver
       - names
       - examples
       - package
+      - package-test
       - package-hash
+      - smoke

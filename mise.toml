@@ -13,7 +13,9 @@ zizmor = "1.33.1"
 # END shared
 biome = "2.6.9"
 cargo-deny = "0.22.2"
+"github:obi1kenobi/cargo-semver-checks" = "0.52.0"
 "github:taiki-e/cargo-hack" = "0.6.46"
+"github:taiki-e/cargo-llvm-cov" = "0.9.2"
 tombi = "1.11.3"
 
 [env]
@@ -34,6 +36,7 @@ run = [
   "cargo fmt --manifest-path examples/Cargo.toml",
   "tombi format",
   "biome format --write",
+  "python3 conformance/tools/snippets.py write --language rust",
 ]
 
 [tasks.lint]
@@ -45,6 +48,7 @@ run = [
   '[ -n "${GH_TOKEN:-}" ] || unset GH_TOKEN; [ -n "${GITHUB_TOKEN:-}" ] || unset GITHUB_TOKEN; zizmor --offline --config conformance/shared/zizmor.yml .',
   "typos --config conformance/shared/_typos.toml",
   "rumdl check --config conformance/shared/.rumdl.toml .",
+  'mkdir -p .cache; [ -x .cache/yamllint-venv/bin/yamllint ] || { python3 -m venv .cache/yamllint-venv && .cache/yamllint-venv/bin/pip install --quiet --disable-pip-version-check --require-hashes -r conformance/shared/yamllint-requirements.txt; }; files="$(git ls-files "*.yml" "*.yaml" ":!:.github/workflows")"; [ -z "$files" ] || .cache/yamllint-venv/bin/yamllint --strict -c conformance/shared/.yamllint $files',
   "vale sync",
   "vale README.md CHANGELOG.md",
   'files="$(git ls-files "*.json")"; [ -z "$files" ] || biome ci $files',
@@ -52,7 +56,7 @@ run = [
   "python3 conformance/tools/sync_shared.py --check .",
   "python3 conformance/ci/release/check_template.py .",
   "python3 conformance/tools/readme_check.py README.md --language rust --pre-release",
-  "python3 conformance/tools/snippets.py check --language rust --target README.md --no-coverage",
+  "python3 conformance/tools/snippets.py check --language rust --target README.md",
   "python3 tools/gen_locales.py --check",
   "cargo fmt --check",
   "cargo fmt --manifest-path examples/Cargo.toml --check",
@@ -73,11 +77,54 @@ depends = ["toolchain"]
 run = "cargo hack clippy --locked --lib --feature-powerset -- -D warnings"
 
 [tasks.msrv]
-description = "The library builds on the MSRV with every feature"
+description = "The tests and every feature build on the MSRV"
 run = [
   'rustup toolchain install "$RUST_MSRV" --profile minimal',
+  'cargo "+$RUST_MSRV" test --locked',
   'cargo "+$RUST_MSRV" check --locked --lib --all-features',
 ]
+
+[tasks.lowest]
+description = "Resolve the lowest direct dependency versions on the pinned nightly, then test on the pinned stable"
+shell = "bash -c"
+run = """
+set -eu
+mkdir -p .cache
+cp Cargo.lock .cache/Cargo.lock.lowest-backup
+status=0
+cargo "+$RUST_NIGHTLY" update -Z direct-minimal-versions || status=$?
+if [ "$status" -eq 0 ]; then
+  cargo test --locked || status=$?
+fi
+mv .cache/Cargo.lock.lowest-backup Cargo.lock
+exit "$status"
+"""
+
+[tasks.conformance]
+description = "Run both conformance passes and check the results file against the manifest"
+depends = ["toolchain"]
+shell = "bash -c"
+run = """
+set -euo pipefail
+mkdir -p .cache
+ALSOASKED_PASSES=in-process,socket cargo test --locked --lib conformance_scenarios_and_vectors
+version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+contract="$(git -C conformance describe --tags --exact-match)"
+python3 conformance/tools/check_results.py .cache/results.json --language rust --skips conformance-skips.json --sdk-version "$version" --contract "$contract" --socket-pass
+"""
+
+[tasks.coverage]
+description = "The coverage floor: 90% of lines overall, 100% of the webhook, retry and error files, scenarios included"
+depends = ["toolchain"]
+shell = "bash -c"
+run = """
+set -euo pipefail
+mkdir -p .cache
+rustup component add llvm-tools-preview
+cargo llvm-cov --locked --all-features --no-report
+cargo llvm-cov report --show-missing-lines > .cache/coverage.txt
+python3 tools/check-coverage.py .cache/coverage.txt
+"""
 
 [tasks.nursery]
 description = "Advisory: clippy's nursery lints; never fails on a finding"
@@ -104,17 +151,48 @@ run = [
 ]
 
 [tasks.examples]
-description = "Build and lint the framework examples crate (its own lockfile, outside the SDK)"
+description = "Build and lint the core and framework examples, run the core examples and webhook handlers against the mock server"
 depends = ["toolchain"]
 run = [
   "cargo build --locked --examples",
   "cargo clippy --locked --manifest-path examples/Cargo.toml --all-targets -- -D warnings",
+  "cargo build --locked --manifest-path examples/Cargo.toml --bins",
+  "cargo test --locked --manifest-path examples/Cargo.toml --bins",
+  "python3 tools/run_examples.py",
+  "python3 tools/run_handlers.py",
 ]
 
 [tasks.package]
 description = "Package the crate and run the publish dry run (nothing is uploaded)"
 depends = ["toolchain"]
 run = "cargo publish --dry-run --locked"
+
+[tasks.package-test]
+description = "Install the .crate in a clean project on the MSRV and run the quickstart against the mock server"
+depends = ["toolchain"]
+run = [
+  'rustup toolchain install "$RUST_MSRV" --profile minimal',
+  "python3 tools/package_test.py",
+]
+
+[tasks.semver]
+description = "cargo-semver-checks against the latest crates.io release; report-only before 1.0.0"
+shell = "bash -c"
+run = """
+version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
+cargo semver-checks check-release
+status=$?
+if [ "$status" -ne 0 ]; then
+  case "$version" in
+    0.*) echo "cargo-semver-checks is report-only before 1.0.0 (version $version)"; exit 0 ;;
+    *) exit "$status" ;;
+  esac
+fi
+"""
+
+[tasks.api-break]
+description = "The API-break check (cargo-semver-checks, plan section 3)"
+run = "mise run semver"
 
 [tasks.package-hash]
 description = "Package without verifying and print the .crate's SHA-256 (the reproducibility check, plan section 4.8)"
@@ -133,9 +211,82 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 fi
 '''
 
+[tasks.smoke]
+description = "The sandbox smoke suite; skips without ALSOASKED_API_KEY"
+depends = ["toolchain"]
+run = "cargo test --locked --test sandbox_smoke -- --nocapture"
+
+[tasks."health:smoke"]
+description = "The sandbox smoke suite for the weekly health run; a missing key or low credit fails"
+depends = ["toolchain"]
+env = { ALSOASKED_SMOKE_RELEASE = "1" }
+run = "cargo test --locked --test sandbox_smoke -- --nocapture"
+
+[tasks."health:audit"]
+description = "The dependency audit for the weekly health run"
+run = "cargo deny --locked check"
+
+[tasks."health:newest"]
+description = "Resolve the newest allowed dependencies on the pinned stable and run the tests, then restore the lockfile"
+shell = "bash -c"
+env = { CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS = "allow" }
+run = """
+set -eu
+mkdir -p .cache
+cp Cargo.lock .cache/Cargo.lock.health-newest
+status=0
+cargo update || status=$?
+if [ "$status" -eq 0 ]; then
+  cargo test --locked || status=$?
+fi
+mv .cache/Cargo.lock.health-newest Cargo.lock
+exit "$status"
+"""
+
+[tasks."health:examples"]
+description = "Advisory: run every example with its lockfiles upgraded, then restore them"
+shell = "bash -c"
+run = """
+set -u
+mkdir -p .cache
+cp Cargo.lock .cache/Cargo.lock.health-examples
+cp examples/Cargo.lock .cache/examples-Cargo.lock.health-examples
+status=0
+{
+  cargo update &&
+  cargo update --manifest-path examples/Cargo.toml &&
+  cargo build --examples &&
+  cargo build --manifest-path examples/Cargo.toml --bins &&
+  python3 tools/run_examples.py &&
+  python3 tools/run_handlers.py
+} || status=$?
+mv .cache/Cargo.lock.health-examples Cargo.lock
+mv .cache/examples-Cargo.lock.health-examples examples/Cargo.lock
+exit "$status"
+"""
+
+[tasks.release]
+description = "Check the release preconditions and push the annotated tag: mise run release vX.Y.Z"
+run = "python3 conformance/ci/release/release.py"
+
 [tasks.check]
-description = "Run every check CI runs on a push"
-depends = ["lint", "test", "features", "msrv", "names", "examples", "package"]
+description = "Run every check CI runs on a push: lint, tests, features, MSRV, conformance, coverage, examples, names, package, packaging, semver and the lowest leg"
+shell = "bash -c"
+run = """
+set -euo pipefail
+mise run lint
+mise run test
+mise run features
+mise run msrv
+mise run conformance
+mise run coverage
+mise run names
+mise run examples
+mise run package
+mise run package-test
+mise run semver
+mise run lowest
+"""
 
 [tasks.sync-shared]
 description = "Copy the shared blocks of mise.toml, .editorconfig and .gitattributes into this repo"

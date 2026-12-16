@@ -1,7 +1,10 @@
 /target/
+/.cache/
 /examples/target/
+/.cache/
 .vale/styles/*
 !.vale/styles/config/
 .vale/styles/config/*
 !.vale/styles/config/vocabularies/
 .rumdl_cache/
+__pycache__/
