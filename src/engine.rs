@@ -589,11 +589,13 @@ impl crate::client::Inner {
         let Ok(outcome) = confirmation else {
             return false;
         };
-        outcome.reply.typed().object.as_ref().and_then(|object| {
-            object
-                .get("deleted")
-                .and_then(crate::json::JsonValue::as_bool)
-        }) == Some(true)
+        outcome
+            .reply
+            .typed()
+            .object
+            .as_ref()
+            .and_then(|object| object.get("deleted").and_then(Value::as_bool))
+            == Some(true)
     }
 }
 

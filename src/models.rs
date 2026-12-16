@@ -15,10 +15,11 @@ use crate::{
 /// `wait_for_search` return it and as a webhook event carries it.
 ///
 /// A timestamp decodes only from an RFC 3339 date-time with `Z` or an offset, any fraction
-/// truncated, and its offset conversion must stay in years 0001 through 9999; any other form counts
-/// as missing: `None`, or the Unix epoch where the field isn't an `Option`.
+/// truncated; any other form counts as missing: `None`, or the Unix epoch where the field isn't
+/// an `Option`.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "serde_json::Value")]
 #[expect(
     clippy::partial_pub_fields,
     reason = "queries_present records whether the wire queries field was non-null, which the public fields can't express"
@@ -190,7 +191,8 @@ impl Serialize for WebhookEvent {
 /// A search in the search history, without its queries. The API reference calls this schema
 /// `Search`.
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "serde_json::Value")]
 pub struct SearchSummary {
     /// The search ID: 32 letters and digits.
     pub id: String,
@@ -228,7 +230,8 @@ impl SearchSummary {
 
 /// One page of the search history, newest first.
 #[non_exhaustive]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "serde_json::Value")]
 pub struct SearchPage {
     /// The searches on this page.
     pub results: Vec<SearchSummary>,
@@ -336,7 +339,8 @@ impl SearchResult {
 
 /// The account the API key belongs to. Its `Debug` form leaves out `email` and `name`.
 #[non_exhaustive]
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(try_from = "serde_json::Value")]
 pub struct Account {
     /// The account ID.
     pub id: String,
@@ -380,7 +384,8 @@ impl fmt::Debug for Account {
 
 /// A verified webhook event, from [`verify_webhook`](crate::verify_webhook).
 #[non_exhaustive]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "serde_json::Value")]
 pub struct WebhookEvent {
     /// The event ID, the same on every retry of one delivery; deduplicate on it. `None` for a v1
     /// body.

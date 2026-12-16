@@ -1,8 +1,8 @@
 //! Decoding the API's JSON into the public models, following the contract's lenient rules.
 
-use crate::json::{JsonValue as Value, Map};
+use crate::json::Map;
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde_json::Value;
 
 use crate::json::{
     DecodeError, as_boolean, as_finite_number, as_int32, as_int64, as_list, as_optional_text,
@@ -280,7 +280,7 @@ pub(crate) fn typed_body(body: &[u8]) -> TypedBody {
 
 /// Canonical JSON text for comparing subtrees: object keys sorted, no whitespace.
 fn canonical(value: &Value) -> String {
-    value.canonical()
+    serde_json::to_string(value).unwrap_or_default()
 }
 
 fn child_objects(result: &Map) -> Vec<Map> {
@@ -315,12 +315,7 @@ fn with_positions(results: &[Map], parent: &[i64], out: &mut Vec<Value>) {
         let mut copy = result.clone();
         copy.insert(
             "position".to_owned(),
-            Value::Array(
-                position
-                    .iter()
-                    .map(|part| Value::Number(part.to_string()))
-                    .collect(),
-            ),
+            Value::Array(position.iter().map(|part| Value::from(*part)).collect()),
         );
         let children = child_objects(result);
         let mut rebuilt = Vec::new();
@@ -407,7 +402,7 @@ fn normalise_v1(mut body: Map) -> Result<Map, DecodeError> {
     let queries = queries_value
         .as_ref()
         .and_then(Value::as_array)
-        .map_or_else(Vec::new, <[Value]>::to_vec);
+        .map_or_else(Vec::new, Clone::clone);
     let mut normalised = Vec::with_capacity(queries.len());
     for (index, query) in queries.iter().enumerate() {
         let Some(object) = query.as_object() else {
@@ -490,37 +485,42 @@ fn decode_webhook_value(value: Value) -> Result<WebhookEvent, DecodeError> {
     })
 }
 
-impl<'de> Deserialize<'de> for Search {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        decode_search_value(&value, None).map_err(serde::de::Error::custom)
+impl TryFrom<Value> for Search {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        decode_search_value(&value, None).map_err(|error| error.to_string())
     }
 }
 
-impl<'de> Deserialize<'de> for SearchSummary {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        decode_summary(&value).map_err(serde::de::Error::custom)
+impl TryFrom<Value> for SearchSummary {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        decode_summary(&value).map_err(|error| error.to_string())
     }
 }
 
-impl<'de> Deserialize<'de> for SearchPage {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        decode_page_value(&value, ResponseMeta::default()).map_err(serde::de::Error::custom)
+impl TryFrom<Value> for SearchPage {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        decode_page_value(&value, ResponseMeta::default()).map_err(|error| error.to_string())
     }
 }
 
-impl<'de> Deserialize<'de> for Account {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        decode_account_value(&value, ResponseMeta::default()).map_err(serde::de::Error::custom)
+impl TryFrom<Value> for Account {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        decode_account_value(&value, ResponseMeta::default()).map_err(|error| error.to_string())
     }
 }
 
-impl<'de> Deserialize<'de> for WebhookEvent {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        decode_webhook_value(value).map_err(serde::de::Error::custom)
+impl TryFrom<Value> for WebhookEvent {
+    type Error = String;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        decode_webhook_value(value).map_err(|error| error.to_string())
     }
 }

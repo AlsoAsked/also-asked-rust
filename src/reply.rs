@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use bytes::Bytes;
 use jiff::Timestamp;
+use serde_json::Value;
 
 use crate::IdempotencyKey;
 use crate::decode::{TypedBody, typed_body};
@@ -57,7 +58,7 @@ impl Reply {
             .object
             .as_ref()
             .and_then(|object| object.get("ray_id"))
-            .and_then(crate::json::JsonValue::as_str)
+            .and_then(Value::as_str)
             .filter(|value| !value.is_empty() && !value.contains(','))
             .map(str::to_owned)
     }

@@ -98,18 +98,7 @@ pub(crate) fn synthetic_key(index: u32) -> String {
 
 /// Lowercase hex of bytes.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        for nibble in [byte >> 4, byte & 0x0f] {
-            let digit = if nibble < 10 {
-                b'0' + nibble
-            } else {
-                b'a' + (nibble - 10)
-            };
-            out.push(char::from(digit));
-        }
-    }
-    out
+    ::hex::encode(bytes)
 }
 
 /// The signing key of a webhook vector.

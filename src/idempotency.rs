@@ -3,6 +3,7 @@
 use core::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::Error;
 
@@ -22,30 +23,7 @@ pub struct IdempotencyKey(String);
 impl IdempotencyKey {
     /// Generates a random UUID v4 from the operating system's random number generator.
     pub(crate) fn generate() -> Self {
-        let mut bytes = [0_u8; 16];
-        assert!(
-            getrandom::fill(&mut bytes).is_ok(),
-            "the operating system random source failed"
-        );
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let mut text = String::with_capacity(36);
-        for (index, byte) in bytes.iter().enumerate() {
-            if matches!(index, 4 | 6 | 8 | 10) {
-                text.push('-');
-            }
-            let high = byte >> 4;
-            let low = byte & 0x0f;
-            for nibble in [high, low] {
-                let digit = if nibble < 10 {
-                    b'0' + nibble
-                } else {
-                    b'a' + (nibble - 10)
-                };
-                text.push(char::from(digit));
-            }
-        }
-        Self(text)
+        Self(Uuid::new_v4().to_string())
     }
 
     /// Returns the key as sent in the `Idempotency-Key` header.

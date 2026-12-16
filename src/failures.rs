@@ -4,7 +4,8 @@ use core::fmt;
 use core::time::Duration;
 use std::error::Error as StdError;
 
-use crate::json::{JsonValue as Value, Map};
+use crate::json::Map;
+use serde_json::Value;
 
 use crate::IdempotencyKey;
 use crate::decode::decode_field_errors;
@@ -112,7 +113,7 @@ impl FailureBuilder<'_> {
                     || "unknown".to_owned(),
                     |value| match value {
                         Value::String(text) => redact(text, self.secret),
-                        Value::Number(token) => token.clone(),
+                        Value::Number(number) => number.to_string(),
                         _ => "unknown".to_owned(),
                     },
                 );

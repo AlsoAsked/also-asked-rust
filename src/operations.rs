@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::json::JsonValue as Value;
+use serde_json::Value;
 
 use crate::Error;
 use crate::client::Inner;

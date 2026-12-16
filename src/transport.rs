@@ -2,8 +2,6 @@
 
 use core::{fmt, pin::Pin, time::Duration};
 use std::error::Error as StdError;
-#[cfg(feature = "rustls")]
-use std::io::Read as _;
 
 use bytes::Bytes;
 
@@ -90,32 +88,6 @@ impl StdError for PartialFailure {
     }
 }
 
-/// Decodes gzip members in sequence: concatenated members decode as one body, trailing bytes that
-/// don't start another member are ignored, and a corrupt or truncated member is an error.
-#[cfg(feature = "rustls")]
-pub(crate) fn decode_gzip(raw: &[u8]) -> Result<Vec<u8>, std::io::Error> {
-    let mut output = Vec::new();
-    let mut remaining = raw;
-    while !remaining.is_empty() {
-        if !remaining.starts_with(&[0x1f, 0x8b]) {
-            break;
-        }
-        let before = remaining.len();
-        let mut decoder = flate2::bufread::GzDecoder::new(remaining);
-        decoder.read_to_end(&mut output)?;
-        let after = decoder.into_inner();
-        // The decoder either consumes bytes or returns an error.
-        if after.len() >= before {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "gzip decoder made no progress",
-            ));
-        }
-        remaining = after;
-    }
-    Ok(output)
-}
-
 #[cfg(feature = "rustls")]
 fn boxed_error<E: StdError + Send + Sync + 'static>(error: E) -> Box<dyn StdError + Send + Sync> {
     Box::new(error)
@@ -155,11 +127,7 @@ impl ReqwestTransport {
         body_inactivity_limit: Duration,
         proxy_url: Option<&str>,
     ) -> Result<Self, crate::Error> {
-        // reqwest's gzip layer stops after the first gzip member; the transport decodes gzip
-        // itself so concatenated members and trailing bytes follow the contract.
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_gzip();
+        let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
         if let Some(proxy_url) = proxy_url {
             let proxy = reqwest::Proxy::all(proxy_url).map_err(|error| {
                 crate::Error::configuration(format!("Could not configure the proxy: {error}"))
@@ -178,10 +146,6 @@ impl ReqwestTransport {
 
 #[cfg(feature = "rustls")]
 impl Transport for ReqwestTransport {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the built-in transport sends one request, enforces both timeouts and decodes gzip"
-    )]
     fn send(
         &self,
         request: http::Request<Bytes>,
@@ -203,12 +167,7 @@ impl Transport for ReqwestTransport {
                     error.to_string(),
                 ))
             })?;
-            let mut headers = parts.headers;
-            if !headers.contains_key(http::header::ACCEPT_ENCODING)
-                && let Ok(value) = http::HeaderValue::from_str("gzip")
-            {
-                headers.insert(http::header::ACCEPT_ENCODING, value);
-            }
+            let headers = parts.headers;
             let mut reqwest_request = reqwest::Request::new(parts.method, url);
             *reqwest_request.headers_mut() = headers;
             *reqwest_request.body_mut() = Some(reqwest::Body::from(body));
@@ -231,7 +190,7 @@ impl Transport for ReqwestTransport {
                     }
                 };
             let status = response.status();
-            let mut headers = response.headers().clone();
+            let headers = response.headers().clone();
             if status == reqwest::StatusCode::NO_CONTENT
                 || status == reqwest::StatusCode::NOT_MODIFIED
             {
@@ -264,29 +223,6 @@ impl Transport for ReqwestTransport {
                                 std::io::ErrorKind::TimedOut,
                                 "The response body timed out.",
                             )),
-                        }));
-                    }
-                }
-            }
-            if !body.is_empty()
-                && headers.get_all("Content-Encoding").iter().count() == 1
-                && headers
-                    .get("Content-Encoding")
-                    .and_then(|value| value.to_str().ok())
-                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("gzip"))
-            {
-                match decode_gzip(&body) {
-                    Ok(decoded) => {
-                        body = decoded;
-                        headers.remove("Content-Encoding");
-                        headers.remove(http::header::CONTENT_LENGTH);
-                    }
-                    Err(error) => {
-                        return Err(boxed_error(PartialFailure {
-                            status: status.as_u16(),
-                            headers,
-                            timed_out: false,
-                            cause: Box::new(error),
                         }));
                     }
                 }

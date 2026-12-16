@@ -17,3 +17,5 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 
 - The README's testing section recommends wiremock with `base_url` instead of a custom `Transport`.
 - Webhook verification checks the timestamp window before the signature.
+- JSON numbers and timestamps decode with the standard parsers, with unusable values counted as missing.
+- Response gzip compression is decoded by the HTTP client.

@@ -29,28 +29,6 @@ fn is_hex_96(value: &str) -> bool {
     value.len() == 96 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn hex_nibble(byte: u8) -> u8 {
-    let digit = byte.wrapping_sub(b'0');
-    if digit <= 9 {
-        digit
-    } else {
-        (byte | 0x20).wrapping_sub(b'a') + 10
-    }
-}
-
-fn decode_signature(signature: &str) -> Vec<u8> {
-    let bytes = signature.as_bytes();
-    let mut out = Vec::with_capacity(48);
-    let mut index = 0;
-    while index < bytes.len() {
-        let high = hex_nibble(bytes.get(index).copied().unwrap_or(0));
-        let low = hex_nibble(bytes.get(index + 1).copied().unwrap_or(0));
-        out.push((high << 4) | low);
-        index += 2;
-    }
-    out
-}
-
 fn mac_update(mac: &mut Hmac<Sha384>, raw_body: &[u8], timestamp: &str) {
     mac.update(raw_body);
     mac.update(b".");
@@ -70,19 +48,7 @@ fn hmac(signing_key: &str) -> Hmac<Sha384> {
 pub(crate) fn signature_hex(raw_body: &[u8], signing_key: &str, timestamp: &str) -> String {
     let mut mac = hmac(signing_key);
     mac_update(&mut mac, raw_body, timestamp);
-    let bytes = mac.finalize().into_bytes();
-    let mut out = String::with_capacity(96);
-    for byte in bytes {
-        for nibble in [byte >> 4, byte & 0x0f] {
-            let digit = if nibble < 10 {
-                b'0' + nibble
-            } else {
-                b'a' + (nibble - 10)
-            };
-            out.push(char::from(digit));
-        }
-    }
-    out
+    hex::encode(mac.finalize().into_bytes())
 }
 
 fn validate_signing_key(signing_key: &str) -> Result<(), Error> {
@@ -152,7 +118,7 @@ pub(crate) fn verify_webhook_at(
             "The webhook timestamp is more than 300 seconds old or ahead.",
         ));
     }
-    let expected = decode_signature(&signature);
+    let expected = hex::decode(&signature).unwrap_or_default();
     let mut mac = hmac(signing_key);
     mac_update(&mut mac, raw_body, &timestamp);
     if mac.verify_slice(&expected).is_err() {
