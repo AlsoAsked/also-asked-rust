@@ -9,6 +9,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 ### Added
 
 - Initial release.
+- A `logger` client option for request diagnostics.
+- Per-call `with_request_timeout`, `with_max_retries` and `with_max_retry_wait` overrides on `Client`.
 
 ### Changed
 

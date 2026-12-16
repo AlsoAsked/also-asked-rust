@@ -3,7 +3,7 @@
 use core::{fmt, time::Duration};
 use std::sync::Arc;
 
-use crate::config::{Config, ConfigOptions, make_config};
+use crate::config::{Config, ConfigOptions, Logger, make_config};
 use crate::operations;
 use crate::pager::SearchPager;
 use crate::request::{PerformSearchRequest, StartSearchRequest, WaitForSearchRequest};
@@ -16,6 +16,32 @@ pub(crate) struct Inner {
     pub config: Config,
     pub transport: Arc<dyn Transport>,
     pub seams: Seams,
+}
+
+impl Inner {
+    /// Refuses an invalid per-call override before anything is sent.
+    pub(crate) fn validate_call_options(&self) -> Result<(), Error> {
+        if self
+            .config
+            .request_timeout
+            .is_some_and(|timeout| timeout.is_zero())
+        {
+            return Err(Error::invalid_argument(
+                "request_timeout",
+                "request_timeout must be above zero.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sends one diagnostics message to the client's logger, with the API key redacted.
+    pub(crate) fn log(&self, message: fmt::Arguments<'_>) {
+        let Some(logger) = &self.config.logger else {
+            return;
+        };
+        let text = crate::json::redact(&message.to_string(), &self.config.api_key);
+        logger(&text);
+    }
 }
 
 /// The AlsoAsked API client. Cheap to clone and safe to share across tasks; dropping it closes what
@@ -117,7 +143,45 @@ impl Client {
             max_retry_wait: None,
             transport: None,
             user_agent_suffix: None,
+            logger: None,
             seams: None,
+        }
+    }
+
+    /// Returns a new client whose calls use `request_timeout` for each attempt, overriding the
+    /// client's `request_timeout`. The original client is unchanged.
+    ///
+    /// A zero timeout fails each call with
+    /// [`ErrorKind::InvalidArgument`](crate::ErrorKind::InvalidArgument), naming
+    /// `request_timeout`, before anything is sent.
+    #[must_use]
+    pub fn with_request_timeout(&self, request_timeout: Duration) -> Self {
+        self.with_config(|config| config.request_timeout = Some(request_timeout))
+    }
+
+    /// Returns a new client whose calls use `max_retries`, overriding the client's `max_retries`.
+    /// The original client is unchanged. Zero turns retries off.
+    #[must_use]
+    pub fn with_max_retries(&self, max_retries: u32) -> Self {
+        self.with_config(|config| config.max_retries = max_retries)
+    }
+
+    /// Returns a new client whose calls use `max_retry_wait`, overriding the client's
+    /// `max_retry_wait`. The original client is unchanged. Zero raises at a rate limit at once.
+    #[must_use]
+    pub fn with_max_retry_wait(&self, max_retry_wait: Duration) -> Self {
+        self.with_config(|config| config.max_retry_wait = max_retry_wait)
+    }
+
+    fn with_config(&self, update: impl FnOnce(&mut Config)) -> Self {
+        let mut config = self.inner.config.clone();
+        update(&mut config);
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                transport: Arc::clone(&self.inner.transport),
+                seams: self.inner.seams.clone(),
+            }),
         }
     }
 
@@ -402,6 +466,7 @@ pub struct ClientBuilder {
     max_retry_wait: Option<Duration>,
     transport: Option<Arc<dyn Transport>>,
     user_agent_suffix: Option<String>,
+    logger: Option<Logger>,
     seams: Option<Seams>,
 }
 
@@ -466,6 +531,17 @@ impl ClientBuilder {
         self
     }
 
+    /// Sets a logging hook that receives human-readable diagnostics for request attempts, retries
+    /// and responses. The callback runs synchronously; messages never contain the API key or a
+    /// webhook signing key. The callback should not panic. Default: no logging.
+    pub fn logger<F>(mut self, logger: F) -> Self
+    where
+        F: Fn(&str) + Send + Sync + 'static,
+    {
+        self.logger = Some(Arc::new(logger));
+        self
+    }
+
     pub(crate) fn with_seams(mut self, seams: Seams) -> Self {
         self.seams = Some(seams);
         self
@@ -487,6 +563,7 @@ impl ClientBuilder {
             max_retries: self.max_retries,
             max_retry_wait: self.max_retry_wait,
             user_agent_suffix: self.user_agent_suffix.as_deref(),
+            logger: self.logger,
         })?;
         let seams = self.seams.unwrap_or_else(Seams::production);
         let transport: Arc<dyn Transport> = match self.transport {
@@ -527,6 +604,7 @@ impl fmt::Debug for ClientBuilder {
             .field("max_retry_wait", &self.max_retry_wait)
             .field("transport", &self.transport)
             .field("user_agent_suffix", &self.user_agent_suffix)
+            .field("logger", &self.logger.is_some())
             .finish_non_exhaustive()
     }
 }

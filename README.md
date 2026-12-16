@@ -344,6 +344,10 @@ shows the whole flow.
 | `http_client` | reqwest with rustls | Your own `Transport`. Turn redirects off in it, or a redirect would send your API key to another host. |
 | `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
+| `logger` | none | A logging hook that receives human-readable diagnostics for request attempts, retries and responses. |
+
+`with_request_timeout()`, `with_max_retries()` and `with_max_retry_wait()` return a new `Client` that uses those
+values for its calls, leaving the original unchanged.
 
 `perform_search()`, `start_search()` and `wait_for_search()` take `.deadline()`, and `perform_search()` and
 `wait_for_search()` take `.wait_timeout()`.

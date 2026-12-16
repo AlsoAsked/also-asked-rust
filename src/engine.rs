@@ -25,6 +25,14 @@ use crate::transport::{PartialFailure, is_timeout};
 type TransportResult = Result<http::Response<Bytes>, Box<dyn std::error::Error + Send + Sync>>;
 type TransportFuture<'a> = Pin<Box<dyn Future<Output = TransportResult> + Send + 'a>>;
 
+fn request_target(spec: &Request) -> String {
+    if spec.query.is_empty() {
+        spec.path.clone()
+    } else {
+        format!("{}?{}", spec.path, spec.query)
+    }
+}
+
 impl crate::client::Inner {
     fn builder(&self) -> FailureBuilder<'_> {
         FailureBuilder {
@@ -208,7 +216,12 @@ impl crate::client::Inner {
     }
 
     /// Sends one logical request with the retry policy.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the request loop keeps attempt bounds, sending, responses and retries together"
+    )]
     pub(crate) async fn request(&self, spec: Request) -> Result<Outcome, Error> {
+        self.validate_call_options()?;
         let mut exchange = Exchange::new(spec);
         loop {
             let bound_reply = exchange
@@ -230,8 +243,16 @@ impl crate::client::Inner {
             }
             exchange.last_timeout = time_to_headers;
             let request = self.build_request(&exchange, async_flag)?;
+            let target = request_target(&exchange.spec);
             let sent_at = (self.seams.now)();
             exchange.last_attempt_at = Some(sent_at);
+            self.log(format_args!(
+                "alsoasked: request {} {} (attempt {}, timeout {} ms)",
+                exchange.spec.method,
+                target,
+                exchange.attempt_number,
+                time_to_headers.as_millis()
+            ));
             let wait_end = if first_unbounded {
                 exchange
                     .spec
@@ -263,6 +284,10 @@ impl crate::client::Inner {
             let sent = self.send(request, time_to_headers, wait_end).await;
             match sent {
                 Sent::Whole(reply) => {
+                    self.log(format_args!(
+                        "alsoasked: response {} {} -> {} (attempt {})",
+                        exchange.spec.method, target, reply.status, exchange.attempt_number
+                    ));
                     exchange.record(&reply);
                     exchange.last_response_at = Some(reply.arrived_at);
                     exchange.last_sent = Some(LastSent::Whole(Box::new(reply.clone())));
@@ -278,6 +303,14 @@ impl crate::client::Inner {
                     timed_out,
                     cause,
                 } => {
+                    self.log(format_args!(
+                        "alsoasked: partial response {} {} -> {} ({}) (attempt {})",
+                        exchange.spec.method,
+                        target,
+                        reply.status,
+                        if timed_out { "timed out" } else { "failed" },
+                        exchange.attempt_number
+                    ));
                     exchange.record(&reply);
                     exchange.last_response_at = Some(reply.arrived_at);
                     exchange.last_sent = Some(LastSent::Partial { timed_out });
@@ -288,6 +321,13 @@ impl crate::client::Inner {
                         .await?;
                 }
                 Sent::None { timed_out, cause } => {
+                    self.log(format_args!(
+                        "alsoasked: no response {} {} ({}) (attempt {})",
+                        exchange.spec.method,
+                        target,
+                        if timed_out { "timed out" } else { "failed" },
+                        exchange.attempt_number
+                    ));
                     exchange.last_sent = Some(LastSent::None { timed_out });
                     if let Some(state) = exchange.search_state() {
                         lock_state(&state).remember(exchange.identity());
@@ -460,6 +500,14 @@ impl crate::client::Inner {
             } => conflict_delay(retry_after, attempt, (self.seams.random)()),
         };
         let (sleep, cut) = bounded_delay(delay, &bounds);
+        self.log(format_args!(
+            "alsoasked: retrying {} {} after {} in {} ms (attempt {})",
+            exchange.spec.method,
+            request_target(&exchange.spec),
+            reply.status,
+            sleep.as_millis(),
+            exchange.attempt_number
+        ));
         let sleep_future = (self.seams.sleep)(sleep);
         sleep_future.await;
         if cut {
@@ -489,6 +537,18 @@ impl crate::client::Inner {
             exchange.spec.bounds.deadline.as_ref(),
         ];
         let (sleep, cut) = bounded_delay(delay, &bounds);
+        self.log(format_args!(
+            "alsoasked: retrying {} {} after {} in {} ms (attempt {})",
+            exchange.spec.method,
+            request_target(&exchange.spec),
+            if timed_out {
+                "timeout"
+            } else {
+                "connection error"
+            },
+            sleep.as_millis(),
+            exchange.attempt_number
+        ));
         let sleep_future = (self.seams.sleep)(sleep);
         sleep_future.await;
         if cut {
