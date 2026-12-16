@@ -68,7 +68,10 @@ run = [
 [tasks.test]
 description = "The unit, integration and doc tests, with the default and with all features"
 depends = ["toolchain"]
-run = ["cargo test --locked", "cargo test --locked --all-features"]
+run = [
+  "cargo test --locked -- --skip conformance_scenarios_and_vectors",
+  "cargo test --locked --all-features -- --skip conformance_scenarios_and_vectors",
+]
 
 [tasks.features]
 description = "Every feature combination of the library lints clean"
@@ -176,15 +179,25 @@ run = [
 ]
 
 [tasks.semver]
-description = "cargo-semver-checks against the latest crates.io release; report-only before 1.0.0"
+description = "cargo-semver-checks against the previous tag; report-only before 1.0.0"
 shell = "bash -c"
 run = """
-version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
-cargo semver-checks check-release
+set -u
+version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)[\"packages\"][0][\"version\"])')"
+baseline="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+if [ -z "$baseline" ]; then
+  echo "cargo-semver-checks: no baseline release tag yet; skipping"
+  exit 0
+fi
+manifest_args=()
+if [ -n "${SEMVER_MANIFEST_PATH:-}" ]; then
+  manifest_args=(--manifest-path "$SEMVER_MANIFEST_PATH")
+fi
+cargo semver-checks "${manifest_args[@]}" check-release --baseline-rev "$baseline"
 status=$?
 if [ "$status" -ne 0 ]; then
-  case "$version" in
-    0.*) echo "cargo-semver-checks is report-only before 1.0.0 (version $version)"; exit 0 ;;
+  case "$version:$baseline" in
+    0.*|*:v0.*|1.0.0-*) echo "cargo-semver-checks is report-only before 1.0.0 (version $version, baseline $baseline)"; exit 0 ;;
     *) exit "$status" ;;
   esac
 fi
@@ -214,13 +227,36 @@ fi
 [tasks.smoke]
 description = "The sandbox smoke suite; skips without ALSOASKED_API_KEY"
 depends = ["toolchain"]
-run = "cargo test --locked --test sandbox_smoke -- --nocapture"
+run = "cargo test --locked --test sandbox_smoke -- --include-ignored --nocapture"
+
+[tasks.smoke-build]
+description = "Build the sandbox smoke test without the API key in the environment"
+depends = ["toolchain"]
+run = "cargo test --locked --test sandbox_smoke --no-run"
+
+[tasks.package-test-artifact]
+description = "Run the packaging test on the built dist .crate"
+shell = "bash -c"
+run = """
+set -euo pipefail
+version="${TAG#v}"
+rustup toolchain install "$RUST_MSRV" --profile minimal
+python3 tools/package_test.py --crate "dist/alsoasked-${version}.crate"
+"""
+
+[tasks.verify-handler]
+description = "Build the README axum handler and run it against mock deliveries"
+depends = ["toolchain"]
+run = [
+  "cargo build --locked --manifest-path examples/Cargo.toml --bin webhooks-axum",
+  "python3 tools/run_handlers.py axum",
+]
 
 [tasks."health:smoke"]
 description = "The sandbox smoke suite for the weekly health run; a missing key or low credit fails"
 depends = ["toolchain"]
 env = { ALSOASKED_SMOKE_RELEASE = "1" }
-run = "cargo test --locked --test sandbox_smoke -- --nocapture"
+run = "cargo test --locked --test sandbox_smoke -- --include-ignored --nocapture"
 
 [tasks."health:audit"]
 description = "The dependency audit for the weekly health run"

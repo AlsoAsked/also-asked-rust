@@ -79,7 +79,7 @@ jobs:
   verify:
     name: verify
     if: ${{ github.event_name == 'push' }}
-    needs: [build]
+    needs: [build, windows]
     environment: sandbox
     # BEGIN template: release-runner
     runs-on: runs-on=${{ github.run_id }}/cpu=2/ram=8/family=m7a+m7i+c7a+c7i/spot=false/retry=false
@@ -90,7 +90,6 @@ jobs:
       actions: read
     env:
       MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
-      RUST_MSRV: "1.88"
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,17 +138,19 @@ jobs:
       - name: Packaging test on the floor runtime
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          rustup toolchain install "$RUST_MSRV" --profile minimal
-          python3 tools/package_test.py --crate "dist/alsoasked-${TAG#v}.crate"
+        run: mise run package-test-artifact
       - name: API-break check against the previous release
-        run: mise run semver
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          rm -rf "$RUNNER_TEMP/crate"
+          mkdir -p "$RUNNER_TEMP/crate"
+          tar -xzf "dist/alsoasked-${TAG#v}.crate" -C "$RUNNER_TEMP/crate"
+          SEMVER_MANIFEST_PATH="$RUNNER_TEMP/crate/alsoasked-${TAG#v}/Cargo.toml" mise run semver
       - name: Dependency audit
         run: mise run health:audit
       - name: The README webhook handler against mock deliveries
-        run: |
-          cargo build --locked --manifest-path examples/Cargo.toml --bin webhooks-axum
-          python3 tools/run_handlers.py axum
+        run: mise run verify-handler
       - name: Sandbox smoke from the artefact
         env:
           ALSOASKED_API_KEY: ${{ secrets.ALSOASKED_API_KEY }}
@@ -158,7 +159,7 @@ jobs:
   windows:
     name: windows
     if: ${{ github.event_name == 'push' }}
-    needs: [verify]
+    needs: [build]
     uses: ./.github/workflows/windows.yml # zizmor: ignore[self-repository] actionlint rejects the $/ form
 
   # BEGIN template: attest-job
@@ -216,7 +217,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      attestations: write
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -279,22 +279,7 @@ jobs:
           fi
           echo "the source tree packages the attested bytes ($built_hash)"
       - name: Exchange the OIDC token and publish
-        run: |
-          set -euo pipefail
-          ua='alsoasked-rust-release (support@alsoasked.com)'
-          jwt="$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io" | jq -r .value)"
-          [ -n "$jwt" ] && [ "$jwt" != null ] || { echo "no OIDC JWT" >&2; exit 1; }
-          echo "::add-mask::$jwt"
-          token="$(jq -n --arg jwt "$jwt" '{jwt: $jwt}' | curl -sSf -X POST \
-            -H 'Content-Type: application/json' -H "User-Agent: ${ua}" --data-binary @- \
-            https://crates.io/api/v1/trusted_publishing/tokens | jq -r .token)"
-          [ -n "$token" ] && [ "$token" != null ] || { echo "crates.io returned no token" >&2; exit 1; }
-          echo "::add-mask::$token"
-          revoke() { curl -sSf -X DELETE -H "Authorization: Bearer ${token}" -H "User-Agent: ${ua}" \
-            https://crates.io/api/v1/trusted_publishing/tokens || echo "::warning::revoke failed; token expires in 30 min"; }
-          trap revoke EXIT
-          CARGO_REGISTRY_TOKEN="$token" cargo publish --no-verify --locked
+        run: bash tools/crates_io_oidc.sh publish
 
   finish:
     name: finish (crates.io)
@@ -361,19 +346,10 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
       - name: Check the crates.io OIDC exchange and revoke the token
-        run: |
-          set -euo pipefail
-          ua='alsoasked-rust-release (support@alsoasked.com)'
-          jwt="$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io" | jq -r .value)"
-          [ -n "$jwt" ] && [ "$jwt" != null ] || { echo "no OIDC JWT" >&2; exit 1; }
-          echo "::add-mask::$jwt"
-          token="$(jq -n --arg jwt "$jwt" '{jwt: $jwt}' | curl -sSf -X POST \
-            -H 'Content-Type: application/json' -H "User-Agent: ${ua}" --data-binary @- \
-            https://crates.io/api/v1/trusted_publishing/tokens | jq -r .token)"
-          [ -n "$token" ] && [ "$token" != null ] || { echo "crates.io returned no token" >&2; exit 1; }
-          echo "::add-mask::$token"
-          curl -sSf -X DELETE -H "Authorization: Bearer ${token}" -H "User-Agent: ${ua}" \
-            https://crates.io/api/v1/trusted_publishing/tokens
-          echo "the OIDC exchange returned a token; revoked it"
+        run: bash tools/crates_io_oidc.sh check
