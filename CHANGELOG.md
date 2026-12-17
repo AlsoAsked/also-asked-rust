@@ -19,3 +19,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 - Webhook verification checks the timestamp window before the signature.
 - JSON numbers and timestamps decode with the standard parsers, with unusable values counted as missing.
 - Response gzip compression is decoded by the HTTP client.
+- Base URLs are parsed with the standard URL parser.
+- `Retry-After` and `Date` accept every HTTP-date form, and rate-limit headers no longer use fixed caps.
+- Attempt timeouts and body inactivity limits use the HTTP client's native timeouts.
+- A bound or deadline ends with `SearchWaitTimeoutError`, `SearchOutcomeUnknownError` or `ApiTimeoutError` by state; a 429 sleep cut by a deadline is `ApiTimeoutError`.
+- DELETE treats a typed `not_found` on a retry after a lost response or 5xx as success without a confirming GET.
+
+### Removed
+
+- API v1 webhook bodies are rejected as malformed; the webhook format is always `v1.1`.

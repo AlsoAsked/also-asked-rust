@@ -104,21 +104,10 @@ pub(crate) fn redact(text: &str, secret: &str) -> String {
     text.replace(secret, "[redacted]")
 }
 
-/// Reads a header value that must be ASCII digits and at most `max`.
-pub(crate) fn parse_digit_i64(value: &str, max: i64) -> Option<i64> {
+/// Reads a header value that must be ASCII digits and fits in an `i64`.
+pub(crate) fn parse_digit_i64(value: &str) -> Option<i64> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    // Compare as text so an arbitrarily long value never overflows.
-    let trimmed = value.trim_start_matches('0');
-    if trimmed.is_empty() {
-        return Some(0);
-    }
-    let max_text = max.to_string();
-    if trimmed.len() > max_text.len()
-        || (trimmed.len() == max_text.len() && trimmed > max_text.as_str())
-    {
-        return None;
-    }
-    trimmed.parse().ok()
+    value.parse().ok()
 }

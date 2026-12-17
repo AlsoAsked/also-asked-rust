@@ -1,5 +1,7 @@
 //! Timestamp parsing and formatting, and the HTTP date forms the contract accepts.
 
+use std::time::UNIX_EPOCH;
+
 use jiff::Timestamp;
 
 /// An instant as Unix seconds, used by the HTTP-date and Retry-After parsers.
@@ -24,24 +26,24 @@ pub(crate) fn format_timestamp_millis(timestamp: Timestamp) -> String {
     format!("{body}Z")
 }
 
-/// Parses an IMF-fixdate (RFC 9110 HTTP-date): `Sun, 06 Nov 1994 08:49:37 GMT`.
-pub(crate) fn parse_imf_fixdate(value: &str) -> Option<EpochSeconds> {
-    if value.len() != 29 {
-        return None;
-    }
-    let broken = jiff::fmt::strtime::parse("%a, %d %b %Y %H:%M:%S GMT", value).ok()?;
-    let datetime = broken.to_datetime().ok()?;
-    let epoch = jiff::civil::date(1970, 1, 1).at(0, 0, 0, 0);
-    Some(datetime.duration_since(epoch).as_secs())
+/// Parses any RFC 9110 HTTP-date: IMF-fixdate, obsolete RFC 850 or asctime.
+pub(crate) fn parse_http_date(value: &str) -> Option<EpochSeconds> {
+    let parsed = httpdate::parse_http_date(value).ok()?;
+    let seconds = match parsed.duration_since(UNIX_EPOCH) {
+        Ok(duration) => i64::try_from(duration.as_secs()).ok()?,
+        Err(error) => -i64::try_from(error.duration().as_secs()).ok()?,
+    };
+    Some(seconds)
 }
 
 /// Formats an instant as an IMF-fixdate in GMT.
 #[cfg(test)]
 pub(crate) fn format_imf_fixdate(seconds: EpochSeconds) -> String {
-    let Ok(timestamp) = Timestamp::from_second(seconds) else {
+    let Ok(seconds) = u64::try_from(seconds) else {
         return String::new();
     };
-    jiff::fmt::rfc2822::DateTimePrinter::new()
-        .timestamp_to_rfc9110_string(&timestamp)
-        .unwrap_or_default()
+    let Some(time) = UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds)) else {
+        return String::new();
+    };
+    httpdate::fmt_http_date(time)
 }

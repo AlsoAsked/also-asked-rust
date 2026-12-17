@@ -174,7 +174,6 @@ fn verify_and_queue(app: &App, headers: &HeaderMap, body: &[u8]) -> StatusCode {
     match verify_webhook(body, headers, &app.signing_key) {
         Ok(event) => {
             // One signing key signs live and sandbox: ignore the other environment's events.
-            // A v1 body has no environment; accept it only for a search ID this app made.
             if let Some(event_environment) = event.environment
                 && app
                     .environment
@@ -339,7 +338,7 @@ whole flow.
 | Option | Default | What it does |
 |---|---|---|
 | `environment` | from the key | Insist on `Environment::SANDBOX` or `Environment::LIVE`; a key for the other one is a `Configuration` error. Use it in tests. |
-| `request_timeout` | 30 seconds, or 130 for `perform_search()` | How long to wait for each response. |
+| `request_timeout` | 30 seconds, or 130 for `perform_search()` | How long each attempt may take; the built-in transport maps it to reqwest's request timeout (connect, headers and body). |
 | `max_retries` | 2 | Automatic retries. 0 turns them off. |
 | `max_retry_wait` | 60 seconds | The longest rate-limit wait the SDK sleeps through before it returns the error instead. |
 | `http_client` | reqwest with rustls | Your own `Transport`. Turn redirects off in it, or a redirect would send your API key to another host. |
@@ -349,6 +348,9 @@ whole flow.
 
 `with_request_timeout()`, `with_max_retries()` and `with_max_retry_wait()` return a new `Client` that uses those
 values for its calls, leaving the original unchanged.
+
+The built-in transport maps the 30-second body inactivity limit to reqwest's read timeout, which bounds each read and
+the wait for response headers.
 
 `perform_search()`, `start_search()` and `wait_for_search()` take `.deadline()`, and `perform_search()` and
 `wait_for_search()` take `.wait_timeout()`.

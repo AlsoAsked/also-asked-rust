@@ -1,4 +1,4 @@
-//! Error message text: the contract's templates, request-ID sentence and safe-resend recipes.
+//! Error message text: each error's own wording, request-ID sentence and safe-resend advice.
 
 use jiff::Timestamp;
 

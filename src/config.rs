@@ -3,6 +3,8 @@
 use core::time::Duration;
 use std::sync::Arc;
 
+use url::{Host, Url};
+
 use crate::defaults::{LIVE_BASE_URL, MAX_RETRIES, MAX_RETRY_WAIT, SANDBOX_BASE_URL, VERSION};
 use crate::{Environment, Error};
 
@@ -115,170 +117,60 @@ pub(crate) fn resolve_environment(
     Ok(Some(asserted))
 }
 
-/// Whether a raw URL host is loopback for plain `http`.
-fn is_loopback(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("localhost") || host == "[::1]" {
-        return true;
+/// Whether the parsed URL's host is loopback for plain `http`.
+fn is_loopback(host: &Host<&str>) -> bool {
+    match host {
+        Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(address) => address.is_loopback(),
+        Host::Ipv6(address) => address.is_loopback(),
     }
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() != 4 || parts.first().copied() != Some("127") {
-        return false;
-    }
-    parts.iter().all(|part| {
-        !part.is_empty()
-            && part.bytes().all(|byte| byte.is_ascii_digit())
-            && (*part == "0" || !part.starts_with('0'))
-            && part.parse::<u16>().is_ok_and(|value| value <= 255)
-    })
 }
 
-fn is_dot_segment(segment: &str) -> bool {
-    let lowered = segment.to_ascii_lowercase();
-    let replaced = lowered.replace("%2e", ".");
-    replaced == "." || replaced == ".."
-}
-
-fn has_control_or_whitespace(value: &str) -> bool {
-    value
-        .chars()
-        .any(|character| character.is_whitespace() || character.is_control())
-}
-
-/// Validates an origin plus version path, as written; the message never includes userinfo.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the base URL validation rules read best together in one place"
-)]
+/// Validates an origin plus version path with the standard URL parser; the message never includes
+/// userinfo.
 pub(crate) fn validate_base_url(base_url: &str) -> Result<String, Error> {
-    if base_url.is_empty() {
-        return Err(Error::configuration(format!(
-            "The base URL is empty. Include the API version, for example {LIVE_BASE_URL}."
-        )));
-    }
-    if base_url.chars().next().is_some_and(char::is_whitespace)
-        || base_url.chars().last().is_some_and(char::is_whitespace)
-    {
-        return Err(Error::configuration(
-            "The base URL has leading or trailing whitespace, which the SDK never trims.",
-        ));
-    }
-    if has_control_or_whitespace(base_url) {
-        return Err(Error::configuration(
-            "The base URL must not contain whitespace or control characters.",
-        ));
-    }
-    if base_url.contains('\\') {
-        return Err(Error::configuration(
-            "The base URL must use forward slashes, not backslashes.",
-        ));
-    }
-    if base_url.contains('?') || base_url.contains('#') {
-        return Err(Error::configuration(
-            "The base URL must not have a query or a fragment.",
-        ));
-    }
-    let candidate = base_url.strip_suffix('/').unwrap_or(base_url);
-    let Some((scheme, rest)) = candidate.split_once("://") else {
-        return Err(Error::configuration("The base URL isn't a valid URL."));
-    };
-    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+    let mut url = Url::parse(base_url)
+        .map_err(|_| Error::configuration("The base URL isn't a valid URL."))?;
+    if url.scheme() != "https" && url.scheme() != "http" {
         return Err(Error::configuration(
             "The base URL must be an https URL, except to a loopback host.",
         ));
     }
-    let (authority, path) = match rest.split_once('/') {
-        Some((authority, path)) => (authority, format!("/{path}")),
-        None => (rest, String::new()),
-    };
-    if authority.contains('@') {
+    if !url.username().is_empty() || url.password().is_some() {
         return Err(Error::configuration(
             "The base URL must not hold a user name or password; the API key goes in the api_key argument.",
         ));
     }
-    let (host, port) = split_host_port(authority)?;
-    if host.is_empty() {
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(Error::configuration(
+            "The base URL must not have a query or a fragment.",
+        ));
+    }
+    let Some(host) = url.host() else {
         return Err(Error::configuration("The base URL has no host."));
-    }
-    if !host.is_ascii() {
-        return Err(Error::configuration(
-            "The base URL host must be ASCII; write an internationalised name in its xn-- form.",
-        ));
-    }
-    if let Some(port) = port {
-        if port.is_empty() {
-            return Err(Error::configuration(
-                "The base URL has an empty port. Write a port from 1 to 65535, or leave out the colon.",
-            ));
-        }
-        if !port.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err(Error::configuration(
-                "The base URL port must be from 1 to 65535.",
-            ));
-        }
-        let Ok(number) = port.parse::<u32>() else {
-            return Err(Error::configuration(
-                "The base URL port must be from 1 to 65535.",
-            ));
-        };
-        if !(1..=65_535).contains(&number) {
-            return Err(Error::configuration(
-                "The base URL port must be from 1 to 65535.",
-            ));
-        }
-    }
-    if path.is_empty() || path == "/" {
-        return Err(Error::configuration(format!(
-            "The base URL {candidate} has no path. Include the API version, for example {LIVE_BASE_URL}."
-        )));
-    }
-    let segments: Vec<&str> = path.strip_prefix('/').unwrap_or(&path).split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return Err(Error::configuration(
-            "The base URL has an empty path segment (//).",
-        ));
-    }
-    if segments.iter().any(|segment| is_dot_segment(segment)) {
-        return Err(Error::configuration(
-            "The base URL path must not contain dot segments; the SDK never resolves them.",
-        ));
-    }
-    if segments.last() == Some(&"v1") {
-        return Err(Error::configuration(format!(
-            "The base URL {candidate} points at API v1, which this SDK doesn't support. Use /v1.1 instead, for example {LIVE_BASE_URL}."
-        )));
-    }
-    if scheme.eq_ignore_ascii_case("http") && !is_loopback(host) {
+    };
+    if url.scheme() == "http" && !is_loopback(&host) {
         return Err(Error::configuration(
             "Plain http base URLs are allowed only to a loopback host.",
         ));
     }
-    Ok(candidate.to_owned())
-}
-
-/// Splits an authority into its host (brackets kept) and optional port text.
-fn split_host_port(authority: &str) -> Result<(&str, Option<&str>), Error> {
-    if let Some(rest) = authority.strip_prefix('[') {
-        let Some(end) = rest.find(']') else {
-            return Err(Error::configuration("The base URL isn't a valid URL."));
-        };
-        let host = authority.get(..end + 2).unwrap_or(authority);
-        let after = authority.get(end + 2..).unwrap_or("");
-        if after.is_empty() {
-            return Ok((host, None));
-        }
-        let Some(port) = after.strip_prefix(':') else {
-            return Err(Error::configuration("The base URL isn't a valid URL."));
-        };
-        return Ok((host, Some(port)));
+    let trimmed = url
+        .path()
+        .strip_suffix('/')
+        .unwrap_or(url.path())
+        .to_owned();
+    if trimmed.is_empty() {
+        return Err(Error::configuration(format!(
+            "The base URL has no path. Include the API version, for example {LIVE_BASE_URL}."
+        )));
     }
-    if let Some(index) = authority.rfind(':') {
-        Ok((
-            authority.get(..index).unwrap_or(""),
-            Some(authority.get(index + 1..).unwrap_or("")),
-        ))
-    } else {
-        Ok((authority, None))
+    if trimmed.rsplit('/').next() == Some("v1") {
+        return Err(Error::configuration(format!(
+            "The base URL points at API v1, which this SDK doesn't support. Use /v1.1 instead, for example {LIVE_BASE_URL}."
+        )));
     }
+    url.set_path(&trimmed);
+    Ok(url.to_string())
 }
 
 /// Builds a configuration, validating the key, options, environment and base URL.

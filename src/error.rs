@@ -87,9 +87,9 @@ pub enum ErrorKind {
     SearchDeleted,
     /// The webhook request isn't authentic or is stale, for [`Error::reason`]. Answer 401.
     WebhookVerification,
-    /// The webhook body is authentic but empty, not a JSON object, or can't be decoded: one that
-    /// starts with a UTF-8 byte order mark, or whose `event_id` or `id` isn't a JSON string,
-    /// included. Answer 2xx and log it.
+    /// The webhook body is authentic but empty, not a JSON object, can't be decoded, or was created
+    /// through API v1 (no `event_id`): one that starts with a UTF-8 byte order mark, or whose
+    /// `event_id` or `id` isn't a JSON string, included. Answer 2xx and log it.
     WebhookMalformedBody,
     /// The webhook body was larger than [`Error::max_body_bytes`]. Answer 413 and log it. The
     /// raw-bytes form in this crate has no size cap and never produces this kind.

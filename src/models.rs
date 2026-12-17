@@ -387,15 +387,14 @@ impl fmt::Debug for Account {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "serde_json::Value")]
 pub struct WebhookEvent {
-    /// The event ID, the same on every retry of one delivery; deduplicate on it. `None` for a v1
-    /// body.
+    /// The event ID, the same on every retry of one delivery; deduplicate on it.
     pub event_id: Option<String>,
-    /// The body's format, worked out by the SDK.
+    /// The body's format: always `v1.1`; bodies without an `event_id` (API v1) fail verification.
     pub format: WebhookFormat,
-    /// The event type from the signed body (wire `event_type`); `None` for a v1 body. Branch on
+    /// The event type from the signed body (wire `event_type`); `None` when absent. Branch on
     /// `search.status` instead.
     pub event_type: Option<WebhookEventType>,
-    /// Live or sandbox, from the signed body; `None` for a v1 body. Ignore an event from the other
+    /// Live or sandbox, from the signed body; `None` when absent. Ignore an event from the other
     /// environment.
     pub environment: Option<Environment>,
     /// The search, in the same form `get_search` returns, without `meta`.

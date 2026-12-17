@@ -10,12 +10,13 @@ use bytes::Bytes;
 ///
 /// The client sets the absolute URL and every header on each request, and handles retries, so an
 /// implementation only moves bytes: TLS, proxies and connection pooling are its business. It must
-/// not follow redirects (a redirect-following client sends `X-Api-Key` to the new host), must
-/// answer within `timeout` from sending the request to receiving the response headers, and returns
-/// a [`std::io::Error`] of kind [`TimedOut`](std::io::ErrorKind::TimedOut) when that runs out. It
-/// also bounds reading the response body itself; a body read that stalls should return
-/// [`PartialFailure`] with `timed_out` set (or a timeout error). Any other error means no response
-/// arrived. A Tokio runtime is still needed.
+/// not follow redirects (a redirect-following client sends `X-Api-Key` to the new host), apply
+/// `timeout` to the attempt as its HTTP stack allows, and return a [`std::io::Error`] of kind
+/// [`TimedOut`](std::io::ErrorKind::TimedOut) when it runs out. The built-in transport maps it to
+/// reqwest's total request timeout (connect, headers and body); a custom transport may apply it to
+/// the headers or the whole attempt. A body read that stalls should return [`PartialFailure`] with
+/// `timed_out` set (or a timeout error). Any other error means no response arrived. A Tokio runtime
+/// is still needed.
 pub trait Transport: Send + Sync + fmt::Debug + 'static {
     /// Sends `request` and returns the whole response, its body buffered.
     #[expect(
@@ -112,7 +113,6 @@ pub(crate) fn is_timeout(error: &(dyn StdError + 'static)) -> bool {
 #[derive(Clone, Debug)]
 pub(crate) struct ReqwestTransport {
     client: reqwest::Client,
-    body_inactivity_limit: Duration,
 }
 
 #[cfg(feature = "rustls")]
@@ -127,7 +127,9 @@ impl ReqwestTransport {
         body_inactivity_limit: Duration,
         proxy_url: Option<&str>,
     ) -> Result<Self, crate::Error> {
-        let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .read_timeout(body_inactivity_limit);
         if let Some(proxy_url) = proxy_url {
             let proxy = reqwest::Proxy::all(proxy_url).map_err(|error| {
                 crate::Error::configuration(format!("Could not configure the proxy: {error}"))
@@ -137,10 +139,7 @@ impl ReqwestTransport {
         let client = builder.build().map_err(|error| {
             crate::Error::configuration(format!("Could not create the HTTP client: {error}"))
         })?;
-        Ok(Self {
-            client,
-            body_inactivity_limit,
-        })
+        Ok(Self { client })
     }
 }
 
@@ -158,7 +157,6 @@ impl Transport for ReqwestTransport {
         >,
     > {
         let client = self.client.clone();
-        let body_inactivity_limit = self.body_inactivity_limit;
         Box::pin(async move {
             let (parts, body) = request.into_parts();
             let url = reqwest::Url::parse(&parts.uri.to_string()).map_err(|error| {
@@ -171,24 +169,18 @@ impl Transport for ReqwestTransport {
             let mut reqwest_request = reqwest::Request::new(parts.method, url);
             *reqwest_request.headers_mut() = headers;
             *reqwest_request.body_mut() = Some(reqwest::Body::from(body));
-            let response =
-                match tokio::time::timeout(timeout, client.execute(reqwest_request)).await {
-                    Ok(Ok(response)) => response,
-                    Ok(Err(error)) => {
-                        let kind = if error.is_timeout() {
-                            std::io::ErrorKind::TimedOut
-                        } else {
-                            std::io::ErrorKind::Other
-                        };
-                        return Err(boxed_error(std::io::Error::new(kind, error)));
-                    }
-                    Err(_) => {
-                        return Err(boxed_error(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            "The request timed out.",
-                        )));
-                    }
-                };
+            *reqwest_request.timeout_mut() = Some(timeout);
+            let response = match client.execute(reqwest_request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    let kind = if error.is_timeout() {
+                        std::io::ErrorKind::TimedOut
+                    } else {
+                        std::io::ErrorKind::Other
+                    };
+                    return Err(boxed_error(std::io::Error::new(kind, error)));
+                }
+            };
             let status = response.status();
             let headers = response.headers().clone();
             if status == reqwest::StatusCode::NO_CONTENT
@@ -202,27 +194,16 @@ impl Transport for ReqwestTransport {
             let mut response = response;
             let mut body = Vec::new();
             loop {
-                match tokio::time::timeout(body_inactivity_limit, response.chunk()).await {
-                    Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
-                    Ok(Ok(None)) => break,
-                    Ok(Err(error)) => {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    Ok(None) => break,
+                    Err(error) => {
                         let timed_out = error.is_timeout();
                         return Err(boxed_error(PartialFailure {
                             status: status.as_u16(),
                             headers,
                             timed_out,
                             cause: Box::new(error),
-                        }));
-                    }
-                    Err(_) => {
-                        return Err(boxed_error(PartialFailure {
-                            status: status.as_u16(),
-                            headers,
-                            timed_out: true,
-                            cause: Box::new(std::io::Error::new(
-                                std::io::ErrorKind::TimedOut,
-                                "The response body timed out.",
-                            )),
                         }));
                     }
                 }

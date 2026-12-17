@@ -136,7 +136,10 @@ pub(crate) fn verify_webhook_at(
         Ok(event) => Ok(event),
         Err(error) => Err(Error::with_fields(
             ErrorKind::WebhookMalformedBody,
-            "The webhook body is authentic but empty, not a JSON object or can't be decoded.",
+            crate::json::redact(
+                &format!("The webhook body is authentic but unusable: {error}"),
+                signing_key,
+            ),
             ErrorFields {
                 retryable: Some(false),
                 cause: Some(Box::new(error)),

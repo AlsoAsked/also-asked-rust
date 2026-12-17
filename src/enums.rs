@@ -187,22 +187,19 @@ open_enum! {
     }
 }
 
-/// The format of a webhook body (`WebhookEvent::format`), which the SDK works out from the body.
+/// The format of a webhook body (`WebhookEvent::format`). Every accepted webhook body is v1.1.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WebhookFormat {
-    /// `v1`: a body from an API v1 search, parsed best-effort; it has no event ID.
-    V1,
     /// `v1.1`: a body from an API v1.1 search.
     V1_1,
 }
 
 impl WebhookFormat {
-    /// Returns the format's name: `v1` or `v1.1`.
+    /// Returns the format's name: `v1.1`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::V1 => "v1",
             Self::V1_1 => "v1.1",
         }
     }

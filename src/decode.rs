@@ -278,163 +278,6 @@ pub(crate) fn typed_body(body: &[u8]) -> TypedBody {
     }
 }
 
-/// Canonical JSON text for comparing subtrees: object keys sorted, no whitespace.
-fn canonical(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_default()
-}
-
-fn child_objects(result: &Map) -> Vec<Map> {
-    as_list(result.get("results"))
-        .iter()
-        .filter_map(|item| item.as_object())
-        .cloned()
-        .collect()
-}
-
-fn descendant_objects(result: &Map) -> Vec<Map> {
-    let mut out = Vec::new();
-    for child in child_objects(result) {
-        let descendants = descendant_objects(&child);
-        out.push(child);
-        out.extend(descendants);
-    }
-    out
-}
-
-fn subtree_size(result: &Map) -> usize {
-    1 + child_objects(result)
-        .iter()
-        .map(subtree_size)
-        .sum::<usize>()
-}
-
-fn with_positions(results: &[Map], parent: &[i64], out: &mut Vec<Value>) {
-    for (index, result) in results.iter().enumerate() {
-        let mut position: Vec<i64> = parent.to_vec();
-        position.push(i64::try_from(index + 1).unwrap_or(i64::MAX));
-        let mut copy = result.clone();
-        copy.insert(
-            "position".to_owned(),
-            Value::Array(position.iter().map(|part| Value::from(*part)).collect()),
-        );
-        let children = child_objects(result);
-        let mut rebuilt = Vec::new();
-        with_positions(&children, &position, &mut rebuilt);
-        copy.insert("results".to_owned(), Value::Array(rebuilt));
-        out.push(Value::Object(copy));
-    }
-}
-
-/// Checks that every results item is an object and all child lists are lists; returns clones.
-fn checked_results(value: Option<&Value>, where_: &str) -> Result<Vec<Map>, DecodeError> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let Value::Array(items) = value else {
-        return Err(DecodeError::new(format!("{where_} is not a list")));
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        let Some(object) = item.as_object() else {
-            return Err(DecodeError::new(format!(
-                "{where_}[{index}] is not an object"
-            )));
-        };
-        checked_results(object.get("results"), &format!("{where_}[{index}].results"))?;
-        out.push(object.clone());
-    }
-    Ok(out)
-}
-
-/// Keeps the real top-level results of a v1 body by multiset subtraction.
-fn v1_roots(results: &[Map]) -> Vec<Value> {
-    let mut order: Vec<(usize, usize, String)> = results
-        .iter()
-        .enumerate()
-        .map(|(index, result)| {
-            (
-                index,
-                subtree_size(result),
-                canonical(&Value::Object(result.clone())),
-            )
-        })
-        .collect();
-    order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    let mut owed: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut copies: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    for (index, _size, key) in &order {
-        if let Some(debt) = owed.get_mut(key)
-            && *debt > 0
-        {
-            *debt -= 1;
-            copies.insert(*index);
-            continue;
-        }
-        let result = results.get(*index).cloned().unwrap_or_default();
-        for descendant in descendant_objects(&result) {
-            let descendant_key = canonical(&Value::Object(descendant));
-            *owed.entry(descendant_key).or_insert(0) += 1;
-        }
-    }
-    let kept: Vec<Map> = results
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !copies.contains(index))
-        .map(|(_, result)| result.clone())
-        .collect();
-    let mut out = Vec::new();
-    with_positions(&kept, &[], &mut out);
-    out
-}
-
-/// Rewrites a v1 webhook body into the v1.1 shape the decoder reads.
-fn normalise_v1(mut body: Map) -> Result<Map, DecodeError> {
-    let queries_value = body.get("queries").cloned();
-    if let Some(value) = queries_value.as_ref()
-        && !value.is_null()
-        && !value.is_array()
-    {
-        return Err(DecodeError::new("queries is not a list"));
-    }
-    let queries = queries_value
-        .as_ref()
-        .and_then(Value::as_array)
-        .map_or_else(Vec::new, Clone::clone);
-    let mut normalised = Vec::with_capacity(queries.len());
-    for (index, query) in queries.iter().enumerate() {
-        let Some(object) = query.as_object() else {
-            return Err(DecodeError::new(format!(
-                "queries[{index}] is not an object"
-            )));
-        };
-        let checked = checked_results(object.get("results"), &format!("queries[{index}].results"))?;
-        let roots = v1_roots(&checked);
-        let mut copy = object.clone();
-        copy.insert(
-            "status".to_owned(),
-            if roots.is_empty() {
-                Value::Null
-            } else {
-                Value::String("success".to_owned())
-            },
-        );
-        copy.insert("results".to_owned(), Value::Array(roots));
-        normalised.push(Value::Object(copy));
-    }
-    let decoded_queries = if body.get("status").and_then(Value::as_str) == Some("success") {
-        Value::Array(normalised)
-    } else if queries_value.is_none_or(|value| value.is_null()) {
-        Value::Null
-    } else {
-        Value::Array(Vec::new())
-    };
-    body.insert("queries".to_owned(), decoded_queries);
-    Ok(body)
-}
-
 /// Decodes an authentic webhook body into its event envelope.
 #[cfg(feature = "webhooks")]
 pub(crate) fn decode_webhook(raw: &[u8]) -> Result<WebhookEvent, DecodeError> {
@@ -442,43 +285,31 @@ pub(crate) fn decode_webhook(raw: &[u8]) -> Result<WebhookEvent, DecodeError> {
 }
 
 fn decode_webhook_value(value: Value) -> Result<WebhookEvent, DecodeError> {
-    let Value::Object(mut body) = value else {
+    let Value::Object(body) = value else {
         return Err(DecodeError::new("webhook body is not a JSON object"));
     };
-    for name in ["event_id", "id"] {
-        if let Some(value) = body.get(name)
-            && !value.is_string()
-        {
-            return Err(DecodeError::new(format!("{name} is not a string")));
-        }
+    let Some(event_id) = body.get("event_id") else {
+        return Err(DecodeError::new(
+            "This webhook body was sent for a search created through API v1; this SDK only supports API v1.1 webhooks.",
+        ));
+    };
+    if !event_id.is_string() {
+        return Err(DecodeError::new("event_id is not a string"));
     }
-    let is_v1 = !body.contains_key("event_id");
-    if is_v1 {
-        body = normalise_v1(body)?;
+    if let Some(id) = body.get("id")
+        && !id.is_string()
+    {
+        return Err(DecodeError::new("id is not a string"));
     }
-    let event_id = if is_v1 {
-        None
-    } else {
-        as_optional_text(body.get("event_id"))
-    };
-    let event_type = if is_v1 {
-        None
-    } else {
-        as_optional_text(body.get("event_type")).map(|text| WebhookEventType::from(text.as_str()))
-    };
-    let environment = if is_v1 {
-        None
-    } else {
-        as_optional_text(body.get("environment")).map(|text| Environment::from(text.as_str()))
-    };
+    let event_id = as_optional_text(Some(event_id));
+    let event_type =
+        as_optional_text(body.get("event_type")).map(|text| WebhookEventType::from(text.as_str()));
+    let environment =
+        as_optional_text(body.get("environment")).map(|text| Environment::from(text.as_str()));
     let search = decode_search_value(&Value::Object(body), None)?;
     Ok(WebhookEvent {
         event_id,
-        format: if is_v1 {
-            WebhookFormat::V1
-        } else {
-            WebhookFormat::V1_1
-        },
+        format: WebhookFormat::V1_1,
         event_type,
         environment,
         search,

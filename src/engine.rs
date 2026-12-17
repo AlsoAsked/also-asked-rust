@@ -409,12 +409,11 @@ impl crate::client::Inner {
         exchange: &mut Exchange,
         reply: &crate::reply::Reply,
     ) -> Result<Option<Outcome>, Error> {
-        if let Some(search_id) = exchange.spec.delete_search_id.clone()
+        if exchange.spec.method == http::Method::DELETE
             && reply.status == 404
             && exchange.attempt_number > 1
             && exchange.saw_uncertain_failure
             && reply.typed().error_type.as_deref() == Some("not_found")
-            && self.confirm_deleted(exchange, &search_id).await
         {
             return Ok(Some(Self::done(exchange, reply)));
         }
@@ -581,21 +580,6 @@ impl crate::client::Inner {
             meta: reply.meta(exchange.spec.idempotency_key.as_ref(), reply.replayed()),
             exchange: exchange.snapshot(),
         }
-    }
-
-    async fn confirm_deleted(&self, exchange: &Exchange, search_id: &str) -> bool {
-        let spec = Request::confirm_get(&self.config, search_id, exchange.spec.bounds.clone());
-        let confirmation = Box::pin(self.request(spec)).await;
-        let Ok(outcome) = confirmation else {
-            return false;
-        };
-        outcome
-            .reply
-            .typed()
-            .object
-            .as_ref()
-            .and_then(|object| object.get("deleted").and_then(Value::as_bool))
-            == Some(true)
     }
 }
 

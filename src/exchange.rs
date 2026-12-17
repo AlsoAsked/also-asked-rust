@@ -161,7 +161,6 @@ pub(crate) struct Request {
     pub bounds: CallBounds,
     pub first_attempt_unbounded: bool,
     pub search: Option<SearchCall>,
-    pub delete_search_id: Option<String>,
 }
 
 impl Request {
@@ -177,7 +176,6 @@ impl Request {
             bounds: CallBounds::none(),
             first_attempt_unbounded: false,
             search: None,
-            delete_search_id: None,
         }
     }
 
@@ -216,14 +214,12 @@ impl Request {
     }
 
     pub(crate) fn delete_search(config: &Config, search_id: &str) -> Self {
-        let mut request = Self::base(
+        Self::base(
             config,
             http::Method::DELETE,
             format!("/search/{search_id}"),
             String::new(),
-        );
-        request.delete_search_id = Some(search_id.to_owned());
-        request
+        )
     }
 
     pub(crate) fn search_post(
@@ -278,17 +274,6 @@ impl Request {
             conflict_bound: None,
             perform_search_post: false,
         });
-        request
-    }
-
-    pub(crate) fn confirm_get(config: &Config, search_id: &str, bounds: CallBounds) -> Self {
-        let mut request = Self::base(
-            config,
-            http::Method::GET,
-            format!("/search/{search_id}"),
-            String::new(),
-        );
-        request.bounds = bounds;
         request
     }
 }

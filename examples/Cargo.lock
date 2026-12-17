@@ -191,12 +191,14 @@ dependencies = [
  "hex",
  "hmac",
  "http 1.5.0",
+ "httpdate",
  "jiff",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "url",
  "uuid",
 ]
 

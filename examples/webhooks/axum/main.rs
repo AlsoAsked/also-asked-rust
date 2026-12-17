@@ -25,7 +25,6 @@ fn verify_and_queue(app: &App, headers: &HeaderMap, body: &[u8]) -> StatusCode {
     match verify_webhook(body, headers, &app.signing_key) {
         Ok(event) => {
             // One signing key signs live and sandbox: ignore the other environment's events.
-            // A v1 body has no environment; accept it only for a search ID this app made.
             if let Some(event_environment) = event.environment
                 && app
                     .environment

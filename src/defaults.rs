@@ -63,7 +63,3 @@ pub(crate) const LIVE_BASE_URL: &str = "https://alsoaskedapi.com/v1.1";
 pub(crate) const SANDBOX_BASE_URL: &str = "https://sandbox.alsoaskedapi.com/v1.1";
 /// The largest `Retry-After` delay, in seconds: 365 days.
 pub(crate) const MAX_RETRY_AFTER_SECONDS: i64 = 31_536_000;
-/// Largest integer every language holds exactly: 2^53 - 1.
-pub(crate) const MAX_EXACT_INTEGER: i64 = 9_007_199_254_740_991;
-/// The last date every language formats, in Unix seconds: 9999-12-31T23:59:59Z.
-pub(crate) const MAX_RESET_SECONDS: i64 = 253_402_300_799;

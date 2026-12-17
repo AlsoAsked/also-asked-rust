@@ -549,11 +549,6 @@ impl FailureBuilder<'_> {
             };
             return self.outcome_unknown(exchange, &pending, reply, cause, None);
         }
-        if let Some(reply) = reply
-            && reply.status == 429
-        {
-            return self.error_for(exchange, reply);
-        }
         let identity = redact_identity(exchange.identity(), self.secret);
         let meta = effective_reply.map(|reply| self.meta_of(reply, key));
         let retry_after = effective_reply.and_then(|reply| reply.retry_after(reply.arrived_at));

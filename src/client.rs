@@ -516,24 +516,28 @@ impl ClientBuilder {
     }
 
     /// Sets the base URL: the origin plus the version path, such as `http://127.0.0.1:8080/v1.1`
-    /// for a mock server. Turns off the environment inference and the prefix check. `https` is
-    /// required, except to a loopback host as written: `localhost`, a four-part `127.x.y.z` or
-    /// `[::1]`.
+    /// for a mock server. Turns off the environment inference and the prefix check. The URL is
+    /// parsed with the standard URL parser and must be `https`, or `http` to a host the parser
+    /// reports as loopback.
     ///
-    /// The URL is never trimmed. After one trailing slash is removed, [`ClientBuilder::build`]
-    /// fails with [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for a base URL with
-    /// leading or trailing whitespace, an empty path, a last path segment of `v1` (use `/v1.1`), an
-    /// empty path segment, userinfo, a query or a fragment (even an empty one), an empty or
-    /// non-ASCII host, or a port outside 1 to 65535 or an empty one (`https://host:/v1.1`), which
-    /// is refused and not read as the scheme's default port.
+    /// One trailing slash is removed from its path, and the API's paths are appended to that path
+    /// by concatenation. [`ClientBuilder::build`] fails with
+    /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for userinfo, a query or a
+    /// fragment, an empty path, or a last path segment of `v1` (use `/v1.1`). The message never
+    /// includes the API key or userinfo.
     pub fn base_url(mut self, base_url: &str) -> Self {
         self.base_url = Some(base_url.to_owned());
         self
     }
 
-    /// Sets the time limit of each attempt, up to the response headers. Defaults to 130 seconds for
-    /// a synchronous `POST /search` and 30 seconds for everything else. Zero is a configuration
-    /// error from [`ClientBuilder::build`].
+    /// Sets the time limit of each attempt. Defaults to 130 seconds for a synchronous `POST /search`
+    /// and 30 seconds for everything else. Zero is a configuration error from
+    /// [`ClientBuilder::build`].
+    ///
+    /// The built-in transport maps this to reqwest's total request timeout, covering connect,
+    /// response headers and body. The 30-second body inactivity limit maps to reqwest's read
+    /// timeout, which bounds each read and the wait for response headers. A custom [`Transport`]
+    /// receives the attempt's timeout and decides what it covers.
     pub fn request_timeout(mut self, request_timeout: Duration) -> Self {
         self.request_timeout = Some(request_timeout);
         self

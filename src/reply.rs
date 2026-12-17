@@ -9,10 +9,10 @@ use serde_json::Value;
 
 use crate::IdempotencyKey;
 use crate::decode::{TypedBody, typed_body};
-use crate::defaults::{MAX_EXACT_INTEGER, MAX_RESET_SECONDS, MAX_RETRY_AFTER_SECONDS};
+use crate::defaults::MAX_RETRY_AFTER_SECONDS;
 use crate::json::{parse_digit_i64, redact};
 use crate::models::{RateLimit, ResponseMeta};
-use crate::time::{format_timestamp_seconds, parse_imf_fixdate};
+use crate::time::{format_timestamp_seconds, parse_http_date};
 
 /// One HTTP response, with its body buffered, and when it arrived.
 #[derive(Clone)]
@@ -88,7 +88,7 @@ impl Reply {
         ResponseMeta {
             request_id: self.identifier("X-Request-Id").map(str::to_owned),
             ray_id: self.observed_ray_id(),
-            credits: integer_header(self, "X-AlsoAsked-Credits", MAX_EXACT_INTEGER),
+            credits: integer_header(self, "X-AlsoAsked-Credits"),
             rate_limit: rate_limit(self),
             idempotency_key: key.cloned(),
             replayed,
@@ -99,12 +99,14 @@ impl Reply {
     pub(crate) fn retry_after(&self, now: Timestamp) -> Option<Duration> {
         let value = self.header("Retry-After")?;
         let clamped = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-            parse_digit_i64(value, MAX_RETRY_AFTER_SECONDS).unwrap_or(MAX_RETRY_AFTER_SECONDS)
+            parse_digit_i64(value)
+                .unwrap_or(i64::MAX)
+                .min(MAX_RETRY_AFTER_SECONDS)
         } else {
-            let retry_at = parse_imf_fixdate(value)?;
+            let retry_at = parse_http_date(value)?;
             let date = self
                 .header("Date")
-                .and_then(parse_imf_fixdate)
+                .and_then(parse_http_date)
                 .unwrap_or_else(|| now.as_second());
             let difference = retry_at.checked_sub(date)?;
             difference.clamp(0, MAX_RETRY_AFTER_SECONDS)
@@ -131,8 +133,8 @@ impl Reply {
     }
 }
 
-fn integer_header(reply: &Reply, name: &str, max: i64) -> Option<i64> {
-    parse_digit_i64(reply.header(name)?, max)
+fn integer_header(reply: &Reply, name: &str) -> Option<i64> {
+    parse_digit_i64(reply.header(name)?)
 }
 
 fn seconds_for_duration(seconds: i64) -> u64 {
@@ -140,9 +142,9 @@ fn seconds_for_duration(seconds: i64) -> u64 {
 }
 
 fn rate_limit(reply: &Reply) -> Option<RateLimit> {
-    let limit = integer_header(reply, "X-RateLimit-Limit", MAX_EXACT_INTEGER)?;
-    let remaining = integer_header(reply, "X-RateLimit-Remaining", MAX_EXACT_INTEGER)?;
-    let reset = integer_header(reply, "X-RateLimit-Reset", MAX_RESET_SECONDS)?;
+    let limit = integer_header(reply, "X-RateLimit-Limit")?;
+    let remaining = integer_header(reply, "X-RateLimit-Remaining")?;
+    let reset = integer_header(reply, "X-RateLimit-Reset")?;
     let reset_at = Timestamp::from_second(reset).ok()?;
     Some(RateLimit {
         limit,
