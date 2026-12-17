@@ -1,6 +1,6 @@
 [package]
 name = "alsoasked"
-version = "0.0.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Client for the AlsoAsked API: perform searches of Google's People Also Ask questions and verify webhook events"
@@ -18,13 +18,19 @@ include = ["/src/*.rs", "/build.rs", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 all-features = true
 
 [features]
-default = ["rustls", "webhooks"]
+default = ["client", "rustls", "webhooks"]
+# The built-in reqwest transport; without it, inject a reqwest::ClientBuilder with http_client.
+client = []
 # The futures_core::Stream impl of SearchPager.
 futures-03 = ["dep:futures-core"]
-# The built-in transport: reqwest with rustls (aws-lc-rs), HTTP/2, the system proxy and gzip.
-rustls = ["dep:reqwest"]
+# TLS for reqwest through the system's native TLS, without aws-lc-sys.
+native-tls = ["reqwest/native-tls"]
+# TLS for reqwest through rustls (aws-lc-rs).
+rustls = ["reqwest/rustls"]
+# Debug events for request attempts, retries and responses.
+tracing = ["dep:tracing"]
 # verify_webhook and alsoasked::testing.
-webhooks = ["dep:hmac", "dep:sha2"]
+webhooks = ["dep:hex", "dep:hmac", "dep:sha2"]
 
 # verify_webhook and alsoasked::testing need the `webhooks` feature; the other examples build without it.
 [[example]]
@@ -43,7 +49,7 @@ required-features = ["webhooks"]
 bytes = "1.12.2"
 futures-core = { version = "0.3.34", default-features = false, optional = true }
 getrandom = "0.4.3"
-hex = "0.4.3"
+hex = { version = "0.4.3", optional = true }
 hmac = { version = "0.13.0", default-features = false, optional = true }
 http = "1.5.0"
 httpdate = "1.0.3"
@@ -52,24 +58,21 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = { version = "0.11.3", default-features = false, optional = true }
 tokio = { version = "1.54.1", default-features = false, features = ["time"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"], optional = true }
 url = "2.5.9"
 uuid = { version = "1.26.1", features = ["v4"] }
 
-# The built-in transport (the `rustls` feature). A table, because tombi writes a long inline table over several lines
-# (TOML 1.1), which Cargo 1.88, the MSRV, can't parse.
+# The HTTP transport: the built-in client (the `client` feature) and http_client. A table, because tombi writes a long
+# inline table over several lines (TOML 1.1), which Cargo 1.88, the MSRV, can't parse.
 [dependencies.reqwest]
 version = "0.13.5"
 default-features = false
-features = ["gzip", "http2", "rustls", "system-proxy"]
-optional = true
+features = ["gzip", "http2", "system-proxy"]
 
 [dev-dependencies]
 proptest = "1.12.0"
 regex = "1.12.2"
 tokio = { version = "1.54.1", default-features = false, features = ["macros", "rt-multi-thread", "test-util", "time"] }
-
-[lints.cargo]
-unused_dependencies = "deny"
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

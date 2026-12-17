@@ -233,7 +233,8 @@ pub enum WebhookVerificationReason {
     /// `signature_mismatch`: the signature doesn't match; most often the body was parsed and
     /// serialised again.
     SignatureMismatch,
-    /// `timestamp_outside_tolerance`: more than 300 seconds from now, in either direction.
+    /// `timestamp_outside_tolerance`: the timestamp is outside the allowed 300-second window, in
+    /// either direction.
     TimestampOutsideTolerance,
 }
 

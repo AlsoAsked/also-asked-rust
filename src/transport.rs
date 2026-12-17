@@ -2,7 +2,7 @@
 
 use core::{fmt, pin::Pin, time::Duration};
 use std::error::Error as StdError;
-#[cfg(all(test, feature = "rustls"))]
+#[cfg(all(test, feature = "client"))]
 use std::sync::OnceLock;
 
 use bytes::Bytes;
@@ -12,17 +12,17 @@ use bytes::Bytes;
 /// The client sets the absolute URL and every header on each request, and handles retries, so an
 /// implementation only moves bytes: TLS, proxies and connection pooling are its business. It must
 /// not follow redirects (a redirect-following client sends `X-Api-Key` to the new host), apply
-/// `timeout` to the attempt as its HTTP stack allows, and return a [`std::io::Error`] of kind
-/// [`TimedOut`](std::io::ErrorKind::TimedOut) when it runs out. The built-in transport maps it to
-/// reqwest's total request timeout (connect, headers and body); a test transport may apply it to
-/// the headers or the whole attempt. A body read that stalls should return [`PartialFailure`] with
-/// `timed_out` set (or a timeout error). Any other error means no response arrived. A Tokio runtime
-/// is still needed.
+/// `timeout` to the whole attempt (connect, response headers and body), and return a
+/// [`std::io::Error`] of kind [`TimedOut`](std::io::ErrorKind::TimedOut) when it runs out. The
+/// built-in transport maps `timeout` to reqwest's total request timeout and separately bounds each
+/// gap between body bytes after the headers with the body inactivity limit. A body read that
+/// stalls should return [`PartialFailure`] with `timed_out` set (or a timeout error). Any other
+/// error means no response arrived. A Tokio runtime is still needed.
 pub(crate) trait Transport: Send + Sync + fmt::Debug + 'static {
     /// Sends `request` and returns the whole response, its body buffered.
     #[expect(
         clippy::type_complexity,
-        reason = "the signature names only std, http and bytes types (plan section 3)"
+        reason = "the signature names only std, http and bytes types"
     )]
     fn send(
         &self,
@@ -62,7 +62,6 @@ impl StdError for PartialFailure {
     }
 }
 
-#[cfg(feature = "rustls")]
 fn boxed_error<E: StdError + Send + Sync + 'static>(error: E) -> Box<dyn StdError + Send + Sync> {
     Box::new(error)
 }
@@ -81,63 +80,59 @@ pub(crate) fn is_timeout(error: &(dyn StdError + 'static)) -> bool {
     false
 }
 
-/// The reqwest transport: the built-in one, or an injected [`reqwest::Client`].
-#[cfg(feature = "rustls")]
+/// The reqwest transport: the built-in one, or one built from an injected
+/// [`reqwest::ClientBuilder`].
 #[derive(Clone, Debug)]
 pub(crate) struct ReqwestTransport {
     client: reqwest::Client,
-    #[cfg(test)]
+    body_inactivity_limit: Duration,
+    #[cfg(all(test, feature = "client"))]
     blocking: bool,
 }
 
-#[cfg(feature = "rustls")]
 impl ReqwestTransport {
-    /// Wraps an injected reqwest client without changing its redirects or timeouts.
-    pub(crate) fn from_client(client: reqwest::Client) -> Self {
-        Self {
-            client,
-            #[cfg(test)]
-            blocking: false,
-        }
+    /// Builds the client from a builder, enforcing no redirects.
+    fn build(mut builder: reqwest::ClientBuilder) -> Result<reqwest::Client, crate::Error> {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+        builder.build().map_err(|error| {
+            crate::Error::configuration(format!("Could not create the HTTP client: {error}"))
+        })
     }
 
-    /// Wraps an injected reqwest client for conformance's socket pass, where requests run on a
-    /// real-time runtime while the SDK runs under Tokio paused time.
-    #[cfg(test)]
-    pub(crate) fn blocking(client: reqwest::Client) -> Self {
-        Self {
-            client,
-            blocking: true,
-        }
+    /// Wraps a client builder, enforcing no redirects and keeping the body inactivity limit.
+    pub(crate) fn from_builder(
+        builder: reqwest::ClientBuilder,
+        body_inactivity_limit: Duration,
+    ) -> Result<Self, crate::Error> {
+        Ok(Self {
+            client: Self::build(builder)?,
+            body_inactivity_limit,
+            #[cfg(all(test, feature = "client"))]
+            blocking: false,
+        })
     }
 
     /// Builds the built-in transport. A client build failure is a configuration error.
+    #[cfg(feature = "client")]
     pub(crate) fn new(body_inactivity_limit: Duration) -> Result<Self, crate::Error> {
-        Self::with_proxy(body_inactivity_limit, None)
+        Self::from_builder(reqwest::Client::builder(), body_inactivity_limit)
     }
 
-    /// Builds the built-in transport, optionally with an explicit proxy for the proxy wire case.
-    pub(crate) fn with_proxy(
+    /// Wraps a client builder for conformance's socket pass, where requests run on a real-time
+    /// runtime while the SDK runs under Tokio paused time.
+    #[cfg(all(test, feature = "client"))]
+    pub(crate) fn blocking_from_builder(
+        builder: reqwest::ClientBuilder,
         body_inactivity_limit: Duration,
-        proxy_url: Option<&str>,
     ) -> Result<Self, crate::Error> {
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .read_timeout(body_inactivity_limit);
-        if let Some(proxy_url) = proxy_url {
-            let proxy = reqwest::Proxy::all(proxy_url).map_err(|error| {
-                crate::Error::configuration(format!("Could not configure the proxy: {error}"))
-            })?;
-            builder = builder.proxy(proxy);
-        }
-        let client = builder.build().map_err(|error| {
-            crate::Error::configuration(format!("Could not create the HTTP client: {error}"))
-        })?;
-        Ok(Self::from_client(client))
+        Ok(Self {
+            client: Self::build(builder)?,
+            body_inactivity_limit,
+            blocking: true,
+        })
     }
 }
 
-#[cfg(feature = "rustls")]
 impl Transport for ReqwestTransport {
     fn send(
         &self,
@@ -151,24 +146,31 @@ impl Transport for ReqwestTransport {
         >,
     > {
         let client = self.client.clone();
-        #[cfg(test)]
+        let body_inactivity_limit = self.body_inactivity_limit;
+        #[cfg(all(test, feature = "client"))]
         let blocking = self.blocking;
         Box::pin(async move {
-            #[cfg(test)]
+            #[cfg(all(test, feature = "client"))]
             if blocking {
-                return socket_block_on(execute_reqwest(client, request, timeout));
+                return socket_block_on(execute_reqwest(
+                    client,
+                    request,
+                    timeout,
+                    body_inactivity_limit,
+                ));
             }
-            execute_reqwest(client, request, timeout).await
+            execute_reqwest(client, request, timeout, body_inactivity_limit).await
         })
     }
 }
 
-/// Executes one reqwest request, applying the attempt timeout per request.
-#[cfg(feature = "rustls")]
+/// Executes one reqwest request: the attempt timeout covers connect, headers and body, and the
+/// body inactivity limit applies only to gaps between body bytes after the headers arrive.
 pub(crate) async fn execute_reqwest(
     client: reqwest::Client,
     request: http::Request<Bytes>,
     timeout: Duration,
+    body_inactivity_limit: Duration,
 ) -> Result<http::Response<Bytes>, Box<dyn StdError + Send + Sync>> {
     let (parts, body) = request.into_parts();
     let url = reqwest::Url::parse(&parts.uri.to_string()).map_err(|error| {
@@ -204,15 +206,25 @@ pub(crate) async fn execute_reqwest(
     let mut response = response;
     let mut body = Vec::new();
     loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(error) => {
+        match tokio::time::timeout(body_inactivity_limit, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
+            Ok(Ok(None)) => break,
+            Ok(Err(error)) => {
                 let timed_out = error.is_timeout();
                 return Err(boxed_error(PartialFailure {
                     status: status.as_u16(),
                     headers,
                     timed_out,
+                    cause: Box::new(error),
+                }));
+            }
+            Err(_) => {
+                let error =
+                    std::io::Error::new(std::io::ErrorKind::TimedOut, "The response body stalled.");
+                return Err(boxed_error(PartialFailure {
+                    status: status.as_u16(),
+                    headers,
+                    timed_out: true,
                     cause: Box::new(error),
                 }));
             }
@@ -225,7 +237,7 @@ pub(crate) async fn execute_reqwest(
 }
 
 /// Runs a future on a real-time runtime, blocking the caller: conformance only.
-#[cfg(all(test, feature = "rustls"))]
+#[cfg(all(test, feature = "client"))]
 #[expect(
     clippy::expect_used,
     reason = "the conformance socket runtime and its worker are infallible"
@@ -247,4 +259,93 @@ where
     std::thread::spawn(move || runtime.block_on(future))
         .join()
         .expect("the conformance socket worker")
+}
+
+#[cfg(all(test, feature = "client"))]
+mod tests {
+    use super::*;
+    use crate::seams::Seams;
+    use crate::{Client, ErrorKind};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const ACCOUNT_BODY: &str = r#"{"id":"6G8QgoK9ar0E1pB7Rl0LN5mxljdAvBWb","name":"Example","email":"example@example.com","plan_type":"pro","credits":110,"web_credits":100,"api_credits":10,"credits_reset_at":"2023-02-01T00:00:00+00:00","registered_at":"2023-01-01T00:00:00+00:00"}"#;
+
+    #[expect(
+        clippy::panic,
+        reason = "test helper failures are reported by panicking"
+    )]
+    fn serve_once(header_delay: Duration, body_gap: Duration) -> String {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").unwrap_or_else(|error| panic!("bind: {error}"));
+        let address = listener
+            .local_addr()
+            .unwrap_or_else(|error| panic!("address: {error}"));
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0_u8; 4096];
+            drop(stream.read(&mut request));
+            if !header_delay.is_zero() {
+                std::thread::sleep(header_delay);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-Id: req_00000000000000000000000000000001\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                ACCOUNT_BODY.len()
+            );
+            drop(stream.write_all(head.as_bytes()));
+            let split = ACCOUNT_BODY.len() / 2;
+            let (first, second) = ACCOUNT_BODY.split_at(split);
+            drop(stream.write_all(first.as_bytes()));
+            drop(stream.flush());
+            if !body_gap.is_zero() {
+                std::thread::sleep(body_gap);
+            }
+            drop(stream.write_all(second.as_bytes()));
+            drop(stream.flush());
+        });
+        format!("http://{address}/v1.1")
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "test helper failures are reported by panicking"
+    )]
+    fn client_with_body_limit(base_url: &str, limit: Duration) -> Client {
+        let mut seams = Seams::production();
+        seams.body_inactivity_limit = limit;
+        Client::builder("aa-sandbox-key")
+            .base_url(base_url)
+            .with_seams(seams)
+            .http_client(reqwest::Client::builder())
+            .max_retries(0)
+            .build()
+            .unwrap_or_else(|error| panic!("client: {error}"))
+    }
+
+    #[tokio::test]
+    async fn a_header_wait_longer_than_the_body_inactivity_limit_succeeds() {
+        let base_url = serve_once(Duration::from_millis(180), Duration::ZERO);
+        let client = client_with_body_limit(&base_url, Duration::from_millis(30));
+        let account = client
+            .get_account()
+            .await
+            .unwrap_or_else(|error| panic!("account: {error}"));
+        assert_eq!(account.credits, 110);
+    }
+
+    #[tokio::test]
+    async fn a_body_gap_longer_than_the_inactivity_limit_times_out() {
+        let base_url = serve_once(Duration::ZERO, Duration::from_millis(200));
+        let client = client_with_body_limit(&base_url, Duration::from_millis(30));
+        let Err(error) = client.get_account().await else {
+            panic!("the body gap should time out")
+        };
+        assert_eq!(error.kind(), ErrorKind::ApiTimeout);
+        assert_eq!(
+            error.request_id(),
+            Some("req_00000000000000000000000000000001")
+        );
+    }
 }

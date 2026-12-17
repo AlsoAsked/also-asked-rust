@@ -15,7 +15,7 @@ use crate::{FieldError, IdempotencyKey, RateLimit, Search, WebhookVerificationRe
 /// webhook signing key, and name calls and inputs in this SDK's spelling.
 #[expect(
     clippy::error_impl_error,
-    reason = "the contract names this type alsoasked::Error (plan section 2.1)"
+    reason = "the contract names this type alsoasked::Error"
 )]
 pub struct Error {
     kind: ErrorKind,
@@ -24,7 +24,7 @@ pub struct Error {
     fields: Box<ErrorFields>,
 }
 
-/// What went wrong: one kind per error class of the contract (plan section 2.5).
+/// What went wrong: one kind per error class of the contract.
 ///
 /// Match with a default arm; later minor releases can add kinds.
 #[non_exhaustive]
@@ -77,15 +77,17 @@ pub enum ErrorKind {
     ApiTimeout,
     /// `POST /search` ended without a usable response after an attempt that may have created and
     /// charged the search. Resend with the same terms in the same order, the same inputs and
-    /// [`Error::idempotency_key`] before [`Error::retry_before`]; never call `perform_search` again
-    /// without it.
+    /// [`Error::idempotency_key`] before [`Error::retry_before`], using
+    /// [`Client::resend`](crate::Client::resend) after `perform_search` or
+    /// [`Client::resend_start`](crate::Client::resend_start) after `start_search`; never call
+    /// `perform_search` or `start_search` again without it.
     SearchOutcomeUnknown,
     /// `wait_timeout` or the deadline passed while the search was still running. Call
     /// `wait_for_search` with [`Error::search_id`]; don't perform the search again.
     SearchWaitTimeout,
     /// The search being waited for was deleted.
     SearchDeleted,
-    /// The webhook request isn't authentic or is stale, for [`Error::reason`]. Answer 401.
+    /// The webhook request failed verification, for [`Error::reason`]. Answer 401.
     WebhookVerification,
     /// The webhook body is authentic but empty, not a JSON object, can't be decoded, or was created
     /// through API v1 (no `event_id`): one that starts with a UTF-8 byte order mark, or whose

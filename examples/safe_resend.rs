@@ -1,8 +1,9 @@
-//! Resend an ambiguous POST with the same key and inputs after `SearchOutcomeUnknownError`.
+//! Resend an ambiguous POST with the same key and inputs after `SearchOutcomeUnknownError`, using
+//! `resend` after `perform_search` or `resend_start` after `start_search`.
 //!
 //! Run it with `ALSOASKED_API_KEY` set to a sandbox key: `cargo run --example safe_resend`.
 
-// snippet:start safe_resend op.performSearch helper.resend
+// snippet:start safe_resend op.performSearch helper.resend helper.resendStart
 use alsoasked::{Client, ErrorKind};
 
 #[tokio::main]
@@ -22,6 +23,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(search) => search,
         Err(error) if error.kind() == ErrorKind::SearchOutcomeUnknown => {
             println!("Outcome unknown; resending with the same key");
+            // For an unknown outcome from start_search, call
+            // client.resend_start(inputs, key.clone()) instead.
             let inputs = error
                 .search_inputs()
                 .ok_or_else(|| std::io::Error::other("the error didn't carry the search inputs"))?;

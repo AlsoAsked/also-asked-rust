@@ -3,8 +3,6 @@
 The official Rust client for the [AlsoAsked API](https://developers.alsoasked.com). Give it a list of terms and get
 back the People Also Ask questions for each one, as a tree of typed structs.
 
-> This crate is a pre-release; names may change before 1.0.0. Version 0.0.0.
-
 ## Install
 
 ```sh
@@ -13,6 +11,12 @@ cargo add alsoasked tokio --features tokio/macros,tokio/rt-multi-thread
 
 Requires Rust 1.88 or later. The SDK is async and every call needs a Tokio runtime with the time driver, which
 `#[tokio::main]` starts, so the command adds `tokio` too.
+
+The default features are `client` (the built-in reqwest transport), `rustls` (TLS through rustls and aws-lc-rs) and
+`webhooks` (`verify_webhook` and `alsoasked::testing`). To use the system's native TLS without building aws-lc-sys,
+install with `--no-default-features --features client,native-tls,webhooks`. Enable `tracing` for debug events and
+`futures-03` for the `SearchPager` `Stream` implementation. Without `client`, `build()` needs a
+`reqwest::ClientBuilder` passed to `http_client`; `reqwest` is re-exported as `alsoasked::reqwest`.
 
 ## Quick start
 
@@ -194,10 +198,6 @@ fn verify_and_queue(app: &App, headers: &HeaderMap, body: &[u8]) -> StatusCode {
                 eprintln!("ignoring a malformed webhook body: {error}");
                 StatusCode::OK
             }
-            ErrorKind::WebhookBodyTooLarge => {
-                eprintln!("webhook body too large: {error}");
-                StatusCode::PAYLOAD_TOO_LARGE
-            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         },
     }
@@ -325,8 +325,9 @@ async fn main() -> Result<(), alsoasked::Error> {
 
 A key works for 24 hours, and the terms (in the same order) and the options must be the same each time. Store
 `key.as_str()` with the work and read it back with `.parse::<IdempotencyKey>()`. If a call fails with
-`SearchOutcomeUnknown`, the error carries the same key and the inputs: call `client.resend(inputs, key)` with
-`error.search_inputs()` and `error.idempotency_key()` before `error.retry_before()`.
+`SearchOutcomeUnknown`, the error carries the same key and the inputs: call `client.resend(inputs, key)` after
+`perform_search()`, or `client.resend_start(inputs, key)` after `start_search()`, with `error.search_inputs()` and
+`error.idempotency_key()` before `error.retry_before()`.
 [`examples/safe_resend.rs`](https://github.com/AlsoAsked/also-asked-rust/blob/main/examples/safe_resend.rs) shows the
 whole flow.
 
@@ -338,20 +339,24 @@ whole flow.
 | Option | Default | What it does |
 |---|---|---|
 | `environment` | from the key | Insist on `Environment::SANDBOX` or `Environment::LIVE`; a key for the other one is a `Configuration` error. Use it in tests. |
-| `request_timeout` | 30 seconds, or 130 for `perform_search()` | How long each attempt may take; the built-in client maps it to reqwest's request timeout (connect, headers and body). |
+| `request_timeout` | 130 seconds | How long each attempt may take, including connect, response headers and the body. |
 | `max_retries` | 2 | Automatic retries. 0 turns them off. |
 | `max_retry_wait` | 60 seconds | The longest rate-limit wait the SDK sleeps through before it returns the error instead. |
-| `http_client` | reqwest with rustls | Your own `reqwest::Client`. Turn redirects off in it with `reqwest::redirect::Policy::none()`, or a redirect would send your API key to another host. |
+| `http_client` | built-in reqwest client | Your own `reqwest::ClientBuilder`. The SDK disables redirects and applies per-request timeouts; configure TLS, proxy or connection pooling in it. |
 | `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
-| `logger` | none | A logging hook that receives human-readable diagnostics for request attempts, retries and responses. |
 
 `with_request_timeout()`, `with_max_retries()` and `with_max_retry_wait()` return a new `Client` that uses those
 values for its calls, leaving the original unchanged.
 
-The built-in client maps the 30-second body inactivity limit to reqwest's read timeout, which bounds each read and
-the wait for response headers. An injected `reqwest::Client` receives the per-request timeout but keeps its own
-redirect policy and any client-level timeouts.
+The built-in client maps `request_timeout` to reqwest's per-request timeout, covering connect, response headers and
+body. After the response headers arrive, a 30-second body inactivity limit bounds each gap between body bytes, so a
+header wait longer than 30 seconds doesn't time out. An injected `reqwest::ClientBuilder` has redirects disabled and
+receives the same per-request timeout and post-headers body inactivity limit.
+
+Enable the `tracing` feature to emit debug events for request attempts, retries and responses on the `alsoasked`
+target. Events carry the method, path, attempt, timeout and status, never the API key, a webhook signing key,
+request or response bodies or header maps. A panicking subscriber is caught and ignored.
 
 `perform_search()`, `start_search()` and `wait_for_search()` take `.deadline()`, and `perform_search()` and
 `wait_for_search()` take `.wait_timeout()`.
@@ -361,8 +366,8 @@ redirect policy and any client-level timeouts.
 Use a sandbox key and `.environment(Environment::SANDBOX)`, so a test can never spend live credits.
 
 To test without the network, serve canned responses from a local HTTP server and point the client at it with
-`base_url`; [wiremock](https://crates.io/crates/wiremock) is the usual choice. A custom `reqwest::Client` is for
-changing the HTTP stack (TLS, proxy, connection pool), not for mocking; turn redirects off in it.
+`base_url`; [wiremock](https://crates.io/crates/wiremock) is the usual choice. A custom `reqwest::ClientBuilder` is
+for changing the HTTP stack (TLS, proxy, connection pool), not for mocking; the SDK disables redirects.
 
 To test your webhook handler, `testing::sign_webhook_for_testing()` signs a sample body the way AlsoAsked does:
 

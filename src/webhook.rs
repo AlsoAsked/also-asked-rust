@@ -115,7 +115,7 @@ pub(crate) fn verify_webhook_at(
     if difference.abs() > tolerance_nanos {
         return Err(verification_error(
             WebhookVerificationReason::TimestampOutsideTolerance,
-            "The webhook timestamp is more than 300 seconds old or ahead.",
+            "The webhook timestamp is outside the allowed 300-second window.",
         ));
     }
     let expected = hex::decode(&signature).unwrap_or_default();

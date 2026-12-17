@@ -13,12 +13,20 @@ use crate::reply::Reply;
 use crate::request::SearchInputs;
 use crate::retry::Bound;
 
+/// Which operation created a search state, for safe-resend advice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchKind {
+    PerformSearch,
+    StartSearch,
+}
+
 /// The state one search call keeps across its POST and its wait.
 pub(crate) struct SearchState {
     pub key: Option<IdempotencyKey>,
     pub inputs: SearchInputs,
     pub first_sent_at: Timestamp,
     pub async_first: bool,
+    pub kind: SearchKind,
     pub search_id: Option<String>,
     pub ambiguous: bool,
     pub replayed: bool,
@@ -34,12 +42,18 @@ impl SearchState {
         inputs: SearchInputs,
         first_sent_at: Timestamp,
         async_first: bool,
+        start_search: bool,
     ) -> Self {
         Self {
             key: Some(key),
             inputs,
             first_sent_at,
             async_first,
+            kind: if start_search {
+                SearchKind::StartSearch
+            } else {
+                SearchKind::PerformSearch
+            },
             search_id: None,
             ambiguous: false,
             replayed: false,
@@ -56,6 +70,7 @@ impl SearchState {
             inputs: SearchInputs::from_terms(Vec::new()),
             first_sent_at,
             async_first: false,
+            kind: SearchKind::PerformSearch,
             search_id: Some(search_id.to_owned()),
             ambiguous: false,
             replayed: false,
@@ -68,6 +83,10 @@ impl SearchState {
 
     pub(crate) fn mark_ambiguous(&mut self) {
         self.ambiguous = true;
+    }
+
+    pub(crate) fn is_start_search(&self) -> bool {
+        self.kind == SearchKind::StartSearch
     }
 
     pub(crate) fn remember(&mut self, identity: RequestIdentity) {

@@ -14,11 +14,11 @@ Each core example is one file in this directory and runs against the API (or the
 | `list_searches.rs` | One page of history and its rate limit. |
 | `iterate_searches.rs` | Walking the history and resuming from a rate limit. |
 | `idempotency_key.rs` | Creating a key once and storing it with the work. |
-| `custom_transport.rs` | Supplying a configured `reqwest::Client`, redirects off. |
+| `custom_transport.rs` | Supplying a configured `reqwest::ClientBuilder`; the SDK disables redirects. |
 | `configuration.rs` | `Client::builder()` options. |
 | `handle_errors.rs` | An arm for every error kind, with request IDs. |
 | `catch_errors.rs` | The handful of error kinds most callers handle. |
-| `safe_resend.rs` | Resending after `SearchOutcomeUnknown` with `Client::resend`. |
+| `safe_resend.rs` | Resending after `SearchOutcomeUnknown` with `Client::resend` or `Client::resend_start`. |
 | `retry_loop.rs` | A caller-owned retry loop with one key. |
 | `rate_limits.rs` | Waiting out a short 429 and reading the rate limit. |
 | `timeouts_and_cancellation.rs` | `request_timeout`, a deadline, and the key after a timeout. |
@@ -28,7 +28,7 @@ Each core example is one file in this directory and runs against the API (or the
 | `serverless.rs` | `start_search()` with a short deadline and a stored key. |
 | `verify_webhook.rs` | Checking raw webhook bytes and headers. |
 | `sign_webhook.rs` | Signing the sample body for a handler test. |
-| `testing.rs` | Testing with an injected `reqwest::Client` and signed webhooks. |
+| `testing.rs` | Testing with an injected `reqwest::ClientBuilder` and signed webhooks. |
 
 Run a core example with `ALSOASKED_API_KEY` set to a sandbox key:
 

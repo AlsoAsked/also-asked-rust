@@ -45,10 +45,6 @@ fn verify_and_queue(app: &App, headers: &HeaderMap, body: &[u8]) -> StatusCode {
                 eprintln!("ignoring a malformed webhook body: {error}");
                 StatusCode::OK
             }
-            ErrorKind::WebhookBodyTooLarge => {
-                eprintln!("webhook body too large: {error}");
-                StatusCode::PAYLOAD_TOO_LARGE
-            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         },
     }

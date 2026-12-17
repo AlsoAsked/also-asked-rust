@@ -285,6 +285,11 @@ impl FailureBuilder<'_> {
             None
         };
         let encoding = reply.undecoded_encoding();
+        let start_search = exchange
+            .spec
+            .search
+            .as_ref()
+            .is_some_and(|search| !search.perform_search_post);
         let message = if reply.is_redirect() {
             redirect_message(location.as_deref(), identity, performed_id.as_deref())
         } else {
@@ -292,6 +297,7 @@ impl FailureBuilder<'_> {
                 reply.status,
                 identity,
                 resend_key,
+                start_search,
                 encoding.as_deref(),
                 performed_id.as_deref(),
             )
@@ -339,12 +345,14 @@ impl FailureBuilder<'_> {
         let first_sent_at = guard.first_sent_at;
         let inputs = guard.inputs.clone();
         let search_id = guard.search_id.clone();
+        let start_search = guard.is_start_search();
         drop(guard);
         let message = outcome_unknown_message(
             pending.key.as_str(),
             first_sent_at,
             conflict,
             exchange.attempt_number,
+            start_search,
             &identity,
         );
         let retry_before = crate::messages::retry_before(first_sent_at);

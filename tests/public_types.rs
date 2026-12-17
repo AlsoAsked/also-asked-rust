@@ -1,5 +1,5 @@
-//! The public types can be shared across tasks and threads, as the contract requires of the client
-//! (plan section 2.2), and the request builders turn into futures that can be spawned.
+//! The public types can be shared across tasks and threads, as the contract requires of the
+//! client, and the request builders turn into futures that can be spawned.
 
 use core::future::IntoFuture;
 

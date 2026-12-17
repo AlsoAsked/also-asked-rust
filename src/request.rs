@@ -215,6 +215,15 @@ impl StartSearchRequest {
             deadline: None,
         }
     }
+
+    pub(crate) fn resend(client: Client, inputs: SearchInputs, key: IdempotencyKey) -> Self {
+        Self {
+            client,
+            inputs,
+            key,
+            deadline: None,
+        }
+    }
 }
 
 search_inputs!(StartSearchRequest);
@@ -318,7 +327,7 @@ impl fmt::Debug for WaitForSearchRequest {
     }
 }
 
-#[cfg(all(test, feature = "rustls"))]
+#[cfg(all(test, feature = "client"))]
 mod tests {
     use super::SearchInputs;
     use crate::{Client, Coordinates, IdempotencyKey, Language, Region};
@@ -356,6 +365,41 @@ mod tests {
         );
         assert_eq!(request.key, key);
         assert!(request.wait_timeout.is_none());
+        assert!(request.deadline.is_none());
+    }
+
+    #[test]
+    fn resend_start_copies_every_input_and_sets_the_key() {
+        let client = Client::builder("aa-sandbox-key")
+            .build()
+            .unwrap_or_else(|error| panic!("client: {error}"));
+        let inputs = SearchInputs {
+            terms: vec!["one".to_owned(), "two".to_owned()],
+            language: Some(Language::FR),
+            region: Some(Region::GB),
+            depth: Some(3),
+            fresh: Some(true),
+            notify_webhooks: Some(false),
+            coordinates: Some(Coordinates::new(51.5, -0.12)),
+        };
+        let key: IdempotencyKey = "resend-key"
+            .parse()
+            .unwrap_or_else(|_| unreachable!("valid key"));
+        let request = client.resend_start(&inputs, key.clone());
+        assert_eq!(request.inputs.terms, inputs.terms);
+        assert_eq!(request.inputs.language, inputs.language);
+        assert_eq!(request.inputs.region, inputs.region);
+        assert_eq!(request.inputs.depth, inputs.depth);
+        assert_eq!(request.inputs.fresh, inputs.fresh);
+        assert_eq!(request.inputs.notify_webhooks, inputs.notify_webhooks);
+        assert_eq!(
+            request
+                .inputs
+                .coordinates
+                .map(|coordinates| (coordinates.latitude, coordinates.longitude)),
+            Some((51.5, -0.12))
+        );
+        assert_eq!(request.key, key);
         assert!(request.deadline.is_none());
     }
 }
