@@ -1,40 +1,16 @@
 name: Windows
 
 # The Windows Rust job: the default-feature tests and the wire cases against the mock server on
-# the RunsOn Windows image, because aws-lc-rs needs a C build there. It runs on a push to main that touches code,
-# tests, tools, build files or the conformance pin (a docs-only push skips it), in every release's verify stage, and
-# by hand. Python comes from actions/setup-python, as for .NET's net481 job.
+# the RunsOn Windows image, because aws-lc-rs needs a C build there. It is a required merge check, so it runs on
+# every push to main and every pull request to main (docs-only changes included), in every release's verify stage,
+# and by hand. Python comes from actions/setup-python, as for .NET's net481 job.
 on:
   push:
     branches:
       - main
-    paths:
-      - src/**
-      - tests/**
-      - examples/**
-      - tools/**
-      - conformance
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - mise.toml
-      - mise.lock
-      - .github/workflows/windows.yml
   pull_request:
     branches:
       - main
-    paths:
-      - src/**
-      - tests/**
-      - examples/**
-      - tools/**
-      - conformance
-      - Cargo.toml
-      - Cargo.lock
-      - rust-toolchain.toml
-      - mise.toml
-      - mise.lock
-      - .github/workflows/windows.yml
   workflow_dispatch:
   workflow_call:
 

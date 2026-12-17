@@ -18,6 +18,7 @@ struct ResponseSpec {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     delay: Duration,
+    body_delay: Duration,
 }
 
 impl ResponseSpec {
@@ -30,11 +31,17 @@ impl ResponseSpec {
                 .collect(),
             body: body.to_vec(),
             delay: Duration::ZERO,
+            body_delay: Duration::ZERO,
         }
     }
 
     fn delayed(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    fn with_body_delay(mut self, body_delay: Duration) -> Self {
+        self.body_delay = body_delay;
         self
     }
 }
@@ -88,6 +95,9 @@ fn serve(responses: Vec<ResponseSpec>) -> (String, Arc<ServerState>) {
             }
             head.push_str("\r\n");
             drop(stream.write_all(head.as_bytes()));
+            if !response.body_delay.is_zero() {
+                std::thread::sleep(response.body_delay);
+            }
             drop(stream.write_all(&response.body));
             drop(stream.flush());
         }
@@ -153,6 +163,42 @@ async fn injected_builder_has_redirects_disabled_by_the_sdk() {
     assert_eq!(error.kind(), ErrorKind::UnexpectedResponse);
     assert_eq!(error.status_code().map(|status| status.as_u16()), Some(302));
     assert_eq!(state.calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn injected_builder_read_timeout_does_not_cut_off_the_header_wait() {
+    let (base_url, _state) = serve(vec![account_response().delayed(Duration::from_millis(150))]);
+    let client = Client::builder(API_KEY)
+        .base_url(&base_url)
+        .http_client(reqwest::Client::builder().read_timeout(Duration::from_millis(50)))
+        .max_retries(0)
+        .build()
+        .unwrap_or_else(|error| panic!("client: {error}"));
+    let account = client
+        .get_account()
+        .await
+        .unwrap_or_else(|error| panic!("account: {error}"));
+    assert_eq!(account.credits, 110);
+}
+
+#[tokio::test]
+async fn default_injected_builder_waits_for_delayed_headers_and_body() {
+    let (base_url, _state) = serve(vec![
+        account_response()
+            .delayed(Duration::from_millis(120))
+            .with_body_delay(Duration::from_millis(80)),
+    ]);
+    let client = Client::builder(API_KEY)
+        .base_url(&base_url)
+        .http_client(reqwest::Client::builder())
+        .max_retries(0)
+        .build()
+        .unwrap_or_else(|error| panic!("client: {error}"));
+    let account = client
+        .get_account()
+        .await
+        .unwrap_or_else(|error| panic!("account: {error}"));
+    assert_eq!(account.credits, 110);
 }
 
 #[tokio::test]

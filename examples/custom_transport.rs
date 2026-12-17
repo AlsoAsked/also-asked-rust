@@ -1,5 +1,6 @@
 //! Customize the HTTP client with your own `reqwest::ClientBuilder`, such as for TLS, proxy or
-//! connection-pool settings. The SDK disables redirects and applies its per-request timeouts.
+//! connection-pool settings. The SDK disables redirects, overrides the builder's read timeout and
+//! applies its per-request timeouts.
 //!
 //! Run it with `ALSOASKED_API_KEY` set to a sandbox key: `cargo run --example custom_transport`.
 

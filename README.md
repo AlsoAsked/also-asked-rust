@@ -16,7 +16,10 @@ The default features are `client` (the built-in reqwest transport), `rustls` (TL
 `webhooks` (`verify_webhook` and `alsoasked::testing`). To use the system's native TLS without building aws-lc-sys,
 install with `--no-default-features --features client,native-tls,webhooks`. Enable `tracing` for debug events and
 `futures-03` for the `SearchPager` `Stream` implementation. Without `client`, `build()` needs a
-`reqwest::ClientBuilder` passed to `http_client`; `reqwest` is re-exported as `alsoasked::reqwest`.
+`reqwest::ClientBuilder` passed to `http_client`; `reqwest` is re-exported as `alsoasked::reqwest`. The `client`
+feature needs a TLS backend at compile time: enable `rustls` or `native-tls` with it, or disable `client` and inject
+a client built by a reqwest that has a TLS feature (enable `rustls` or `native-tls`, or depend on reqwest with one of
+its TLS features).
 
 ## Quick start
 
@@ -339,20 +342,21 @@ whole flow.
 | Option | Default | What it does |
 |---|---|---|
 | `environment` | from the key | Insist on `Environment::SANDBOX` or `Environment::LIVE`; a key for the other one is a `Configuration` error. Use it in tests. |
-| `request_timeout` | 130 seconds | How long each attempt may take, including connect, response headers and the body. |
+| `request_timeout` | 130 seconds | How long each attempt may take, including connect, response headers and the body. The SDK sets reqwest's per-request timeout and overrides reqwest's read timeout. |
 | `max_retries` | 2 | Automatic retries. 0 turns them off. |
 | `max_retry_wait` | 60 seconds | The longest rate-limit wait the SDK sleeps through before it returns the error instead. |
-| `http_client` | built-in reqwest client | Your own `reqwest::ClientBuilder`. The SDK disables redirects and applies per-request timeouts; configure TLS, proxy or connection pooling in it. |
+| `http_client` | built-in reqwest client | Your own `reqwest::ClientBuilder`. The SDK disables redirects, overrides its read timeout and applies its own per-request timeout plus post-headers body inactivity limit; configure TLS, proxy or connection pooling in it. |
 | `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
 
 `with_request_timeout()`, `with_max_retries()` and `with_max_retry_wait()` return a new `Client` that uses those
 values for its calls, leaving the original unchanged.
 
-The built-in client maps `request_timeout` to reqwest's per-request timeout, covering connect, response headers and
-body. After the response headers arrive, a 30-second body inactivity limit bounds each gap between body bytes, so a
-header wait longer than 30 seconds doesn't time out. An injected `reqwest::ClientBuilder` has redirects disabled and
-receives the same per-request timeout and post-headers body inactivity limit.
+The SDK maps `request_timeout` to reqwest's per-request timeout, covering connect, response headers and body, and
+overrides reqwest's read timeout so it can't cut off a header wait. After the response headers arrive, a 30-second
+body inactivity limit bounds each gap between body bytes, so a header wait longer than 30 seconds doesn't time out.
+An injected `reqwest::ClientBuilder` has redirects disabled, its read timeout overridden, and receives the same
+per-request timeout and post-headers body inactivity limit.
 
 Enable the `tracing` feature to emit debug events for request attempts, retries and responses on the `alsoasked`
 target. Events carry the method, path, attempt, timeout and status, never the API key, a webhook signing key,
