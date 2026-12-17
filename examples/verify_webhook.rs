@@ -34,8 +34,7 @@ fn main() -> Result<(), alsoasked::Error> {
                 .map_or("another environment", |e| e.as_str())
         );
     }
-    let event_id = event.event_id.as_deref().unwrap_or("none");
-    println!("Event {event_id} for search {}", event.search.id);
+    println!("Event {} for search {}", event.event_id, event.search.id);
     Ok(())
 }
 // snippet:end

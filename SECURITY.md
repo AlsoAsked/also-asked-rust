@@ -18,12 +18,11 @@ Tell us what you found, how to reproduce it, and which version or commit it affe
 
 ## Supported versions
 
-Only the latest major version gets fixes. This SDK targets the AlsoAsked API v1.1. Nothing is released yet, and names
-may change before 1.0.0.
+Only the latest major version gets fixes. This SDK targets the AlsoAsked API v1.1; version 1.0.0 is the first release.
 
 The MSRV, Rust 1.88 today, rises only in a minor release, and never to a Rust release less than six months old.
 
 ## Verifying a release
 
-Nothing is released yet. Releases will be published to crates.io through trusted publishing; compare the `.crate`
-download's checksum with the one crates.io lists for the version.
+Releases are published to crates.io. The first upload is made by the owner; later releases use crates.io trusted
+publishing. Compare the `.crate` download's SHA-256 checksum with the one crates.io lists for the version.

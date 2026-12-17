@@ -55,7 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         match verify_webhook(&sent, &headers, &signing_key) {
             Ok(event) => println!(
                 "{label}: {} from {}",
-                event.event_id.as_deref().unwrap_or("none"),
+                event.event_id,
                 event.environment.as_ref().map_or("unknown", |e| e.as_str())
             ),
             Err(error) if error.kind() == ErrorKind::WebhookVerification => {

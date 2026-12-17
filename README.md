@@ -223,7 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Queued search {search_id}");
         }
     });
-    // axum's default body limit is 2 MB; a large depth-3 search is far bigger.
+    // A large depth-3 search can be hundreds of MB (about 250 MB for 1,000 terms); axum's default limit is 2 MB.
     let router = Router::new()
         .route("/webhooks/alsoasked", post(webhook))
         .layer(DefaultBodyLimit::max(1 << 30))
@@ -242,6 +242,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   work in a queued job.
 - One signing key signs live and sandbox events, so the handler ignores the events of the other environment.
 - A delivery can arrive more than once: deduplicate on `event.event_id`.
+- A delivery can be hundreds of megabytes: a 1,000-term depth-3 search is about 250 MB. axum's default body limit is
+  2 MB, so the example raises it to 1 GiB with `DefaultBodyLimit`; pass `notify_webhooks(false)` and collect large
+  searches with `get_search` instead if you do not need the full event.
 
 The handler is in the examples as
 [`webhooks/axum`](https://github.com/AlsoAsked/also-asked-rust/tree/main/examples/webhooks/axum).
@@ -344,7 +347,7 @@ whole flow.
 | `environment` | from the key | Insist on `Environment::SANDBOX` or `Environment::LIVE`; a key for the other one is a `Configuration` error. Use it in tests. |
 | `request_timeout` | 130 seconds | How long each attempt may take, including connect, response headers and the body. The SDK sets reqwest's per-request timeout and overrides reqwest's read timeout. |
 | `max_retries` | 2 | Automatic retries. 0 turns them off. |
-| `max_retry_wait` | 60 seconds | The longest rate-limit wait the SDK sleeps through before it returns the error instead. |
+| `max_retry_wait` | 60 seconds | The longest 429 `Retry-After` the SDK sleeps through before a non-poll retry; polls use `wait_timeout`. |
 | `http_client` | built-in reqwest client | Your own `reqwest::ClientBuilder`. The SDK disables redirects, overrides its read timeout and applies its own per-request timeout plus post-headers body inactivity limit; configure TLS, proxy or connection pooling in it. |
 | `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
@@ -388,8 +391,7 @@ fn main() -> Result<(), alsoasked::Error> {
     let headers = sign_webhook_for_testing(body, "a-test-signing-key", Timestamp::now());
 
     let event = verify_webhook(body, &headers, "a-test-signing-key")?;
-    let event_id = event.event_id.as_deref().unwrap_or("none");
-    println!("Event {event_id} for search {}", event.search.id);
+    println!("Event {} for search {}", event.event_id, event.search.id);
     Ok(())
 }
 ```

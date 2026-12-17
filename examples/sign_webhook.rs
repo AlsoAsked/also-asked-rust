@@ -14,8 +14,7 @@ fn main() -> Result<(), alsoasked::Error> {
     let headers = sign_webhook_for_testing(body, "a-test-signing-key", Timestamp::now());
 
     let event = verify_webhook(body, &headers, "a-test-signing-key")?;
-    let event_id = event.event_id.as_deref().unwrap_or("none");
-    println!("Event {event_id} for search {}", event.search.id);
+    println!("Event {} for search {}", event.event_id, event.search.id);
     Ok(())
 }
 // snippet:end

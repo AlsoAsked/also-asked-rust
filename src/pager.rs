@@ -95,23 +95,34 @@ impl SearchPager {
     ///
     /// Outside a Tokio runtime, or in one without the time driver.
     pub async fn try_next(&mut self) -> Result<Option<SearchSummary>, Error> {
-        let state = core::mem::take(&mut self.state);
-        let (result, state) = next_item(&self.client.inner, state).await;
-        self.state = state;
-        result
+        #[cfg(feature = "futures-03")]
+        if self.in_flight.is_some() {
+            let (result, state) = {
+                let future = self
+                    .in_flight
+                    .as_mut()
+                    .unwrap_or_else(|| unreachable!("in_flight is checked above"));
+                future.as_mut().await
+            };
+            self.in_flight = None;
+            self.state = state;
+            return result;
+        }
+
+        next_item(&self.client.inner, &mut self.state).await
     }
 }
 
 async fn next_item(
     inner: &Arc<Inner>,
-    mut state: PagerState,
-) -> (Result<Option<SearchSummary>, Error>, PagerState) {
+    state: &mut PagerState,
+) -> Result<Option<SearchSummary>, Error> {
     loop {
         if let Some(item) = state.buffer.pop_front() {
-            return (Ok(Some(item)), state);
+            return Ok(Some(item));
         }
         if state.finished {
-            return (Ok(None), state);
+            return Ok(None);
         }
         let page_number = state.next_page;
         let result = operations::list_page(inner, Some(page_number), Some(state.count)).await;
@@ -121,7 +132,7 @@ async fn next_item(
                 if error.kind() == ErrorKind::RateLimit {
                     error.set_page(page_number);
                 }
-                return (Err(error), state);
+                return Err(error);
             }
         };
         let wire_len = page.results.len();
@@ -139,6 +150,15 @@ async fn next_item(
             state.finished = true;
         }
     }
+}
+
+#[cfg(feature = "futures-03")]
+async fn next_item_owned(
+    inner: Arc<Inner>,
+    mut state: PagerState,
+) -> (Result<Option<SearchSummary>, Error>, PagerState) {
+    let result = next_item(&inner, &mut state).await;
+    (result, state)
 }
 
 impl fmt::Debug for SearchPager {
@@ -160,7 +180,7 @@ impl futures_core::Stream for SearchPager {
         if this.in_flight.is_none() {
             let state = core::mem::take(&mut this.state);
             let inner = this.client.inner.clone();
-            this.in_flight = Some(Box::pin(async move { next_item(&inner, state).await }));
+            this.in_flight = Some(Box::pin(next_item_owned(inner, state)));
         }
         let Some(future) = this.in_flight.as_mut() else {
             return Poll::Ready(None);

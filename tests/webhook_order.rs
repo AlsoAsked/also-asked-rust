@@ -107,5 +107,7 @@ fn a_current_valid_delivery_verifies() {
     let Ok(event) = verify_webhook(body, &signed, KEY) else {
         panic!("the sample delivery should verify")
     };
+    let event_id: String = event.event_id;
+    assert_eq!(event_id, "k3N8y7xBDvJMlXgy19pzKr14jGZamoQg");
     assert_eq!(event.search.id, "k3N8y7xBDvJMlXgY6JpzKr14jGZamoQg");
 }

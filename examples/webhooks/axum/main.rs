@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Queued search {search_id}");
         }
     });
-    // axum's default body limit is 2 MB; a large depth-3 search is far bigger.
+    // A large depth-3 search can be hundreds of MB (about 250 MB for 1,000 terms); axum's default limit is 2 MB.
     let router = Router::new()
         .route("/webhooks/alsoasked", post(webhook))
         .layer(DefaultBodyLimit::max(1 << 30))

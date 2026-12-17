@@ -6,6 +6,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-17
+
 The first release of the AlsoAsked Rust client, version 1.0.0.
 
 ### Added

@@ -168,9 +168,7 @@ impl Serialize for SearchSummary {
 impl Serialize for WebhookEvent {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        if let Some(event_id) = &self.event_id {
-            map.serialize_entry("event_id", event_id)?;
-        }
+        map.serialize_entry("event_id", &self.event_id)?;
         if let Some(event_type) = &self.event_type {
             map.serialize_entry("event_type", event_type)?;
         }
@@ -374,7 +372,7 @@ impl fmt::Debug for Account {
 #[serde(try_from = "serde_json::Value")]
 pub struct WebhookEvent {
     /// The event ID, the same on every retry of one delivery; deduplicate on it.
-    pub event_id: Option<String>,
+    pub event_id: String,
     /// The body's format: always `v1.1`; bodies without an `event_id` (API v1) fail verification.
     pub format: WebhookFormat,
     /// The event type from the signed body (wire `event_type`); `None` when absent. Branch on

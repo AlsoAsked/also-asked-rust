@@ -188,7 +188,8 @@ impl Client {
     }
 
     /// Returns a new client whose calls use `max_retry_wait`, overriding the client's
-    /// `max_retry_wait`. The original client is unchanged. Zero raises at a rate limit at once.
+    /// `max_retry_wait`. The original client is unchanged. Zero raises at a non-poll rate limit
+    /// at once; poll 429s are bounded by `wait_timeout` instead.
     #[must_use]
     pub fn with_max_retry_wait(&self, max_retry_wait: Duration) -> Self {
         self.with_config(|config| config.max_retry_wait = max_retry_wait)
@@ -622,7 +623,8 @@ impl ClientBuilder {
     /// reqwest's read timeout, sets the URL and headers on every request, and applies its own
     /// per-request timeout. The 30-second body inactivity limit still applies after the response
     /// headers arrive. A client you inject still needs a reqwest TLS feature to call the API:
-    /// enable `rustls` or `native-tls`, or depend on reqwest with one of its TLS features.
+    /// enable `rustls` or `native-tls`, or disable the `client` feature and depend on a reqwest
+    /// with one of its TLS features.
     ///
     /// Available in every build; `reqwest` is re-exported as [`crate::reqwest`].
     pub fn http_client(mut self, builder: reqwest::ClientBuilder) -> Self {

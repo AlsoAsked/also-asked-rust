@@ -293,15 +293,15 @@ fn decode_webhook_value(value: Value) -> Result<WebhookEvent, DecodeError> {
             "This webhook body was sent for a search created through API v1; this SDK only supports API v1.1 webhooks.",
         ));
     };
-    if !event_id.is_string() {
+    let Some(event_id) = event_id.as_str() else {
         return Err(DecodeError::new("event_id is not a string"));
-    }
+    };
+    let event_id = event_id.to_owned();
     if let Some(id) = body.get("id")
         && !id.is_string()
     {
         return Err(DecodeError::new("id is not a string"));
     }
-    let event_id = as_optional_text(Some(event_id));
     let event_type =
         as_optional_text(body.get("event_type")).map(|text| WebhookEventType::from(text.as_str()));
     let environment =
