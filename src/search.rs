@@ -15,10 +15,7 @@ use crate::retry::{Bound, bounded_delay};
 use crate::{Error, IdempotencyKey};
 
 fn deadline_bound(inner: &Inner, deadline: Option<Instant>) -> Option<Bound> {
-    deadline.map(|instant| {
-        let remaining = (inner.seams.deadline_remaining)(instant);
-        Bound::new(inner.seams.mono.clone(), remaining)
-    })
+    deadline.map(|instant| Bound::new(inner.seams.deadline_remaining(instant)))
 }
 
 fn validate_search_inputs(inputs: &SearchInputs) -> Result<(), Error> {
@@ -62,11 +59,8 @@ pub(crate) async fn perform_search(
     deadline: Option<Instant>,
 ) -> Result<Search, Error> {
     validate_search_inputs(&inputs)?;
-    let first_sent_at = (inner.seams.now)();
-    let wait_bound = Bound::new(
-        inner.seams.mono.clone(),
-        wait_timeout.unwrap_or(WAIT_TIMEOUT),
-    );
+    let first_sent_at = inner.seams.now();
+    let wait_bound = Bound::new(wait_timeout.unwrap_or(WAIT_TIMEOUT));
     let deadline = deadline_bound(inner, deadline);
     let state = Arc::new(std::sync::Mutex::new(SearchState::start(
         key.clone(),
@@ -114,7 +108,7 @@ pub(crate) async fn start_search(
     deadline: Option<Instant>,
 ) -> Result<Search, Error> {
     validate_search_inputs(&inputs)?;
-    let first_sent_at = (inner.seams.now)();
+    let first_sent_at = inner.seams.now();
     let deadline = deadline_bound(inner, deadline);
     let state = Arc::new(std::sync::Mutex::new(SearchState::start(
         key.clone(),
@@ -122,7 +116,7 @@ pub(crate) async fn start_search(
         first_sent_at,
         true,
     )));
-    let conflict_bound = Bound::new(inner.seams.mono.clone(), START_SEARCH_CONFLICT_BUDGET);
+    let conflict_bound = Bound::new(START_SEARCH_CONFLICT_BUDGET);
     let spec = Request::search_post(
         &inner.config,
         state.clone(),
@@ -152,11 +146,8 @@ pub(crate) async fn wait_for_search(
     deadline: Option<Instant>,
 ) -> Result<Search, Error> {
     crate::operations::validate_search_id(search_id)?;
-    let first_sent_at = (inner.seams.now)();
-    let wait_bound = Bound::new(
-        inner.seams.mono.clone(),
-        wait_timeout.unwrap_or(WAIT_TIMEOUT),
-    );
+    let first_sent_at = inner.seams.now();
+    let wait_bound = Bound::new(wait_timeout.unwrap_or(WAIT_TIMEOUT));
     let deadline = deadline_bound(inner, deadline);
     let state = Arc::new(std::sync::Mutex::new(SearchState::resume(
         search_id,
@@ -198,8 +189,7 @@ async fn wait_loop(
             }
             let bounds = [Some(&wait_bound), deadline.as_ref()];
             let (sleep, cut) = bounded_delay(gap, &bounds);
-            let sleep_future = (inner.seams.sleep)(sleep);
-            sleep_future.await;
+            inner.seams.sleep(sleep, cut).await;
             if cut {
                 return Err(FailureBuilder::wait_timeout_state_error(&state, &search_id));
             }

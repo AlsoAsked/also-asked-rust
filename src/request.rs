@@ -71,9 +71,7 @@ macro_rules! search_inputs {
             /// Bounds the whole call, including retries, sleeps and body reads. The error then
             /// still carries the idempotency key, which dropping the future would lose: it is
             /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown) after an
-            /// ambiguous attempt, the 429's [`ErrorKind::RateLimit`](crate::ErrorKind::RateLimit)
-            /// when the deadline ends a 429 sleep,
-            /// [`ErrorKind::SearchWaitTimeout`](crate::ErrorKind::SearchWaitTimeout) once
+            /// ambiguous attempt, [`ErrorKind::SearchWaitTimeout`](crate::ErrorKind::SearchWaitTimeout) once
             /// `perform_search` knows the search ID, and
             /// [`ErrorKind::ApiTimeout`](crate::ErrorKind::ApiTimeout) otherwise.
             pub fn deadline(mut self, deadline: Instant) -> Self {

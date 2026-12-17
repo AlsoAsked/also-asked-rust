@@ -14,7 +14,7 @@ Each core example is one file in this directory and runs against the API (or the
 | `list_searches.rs` | One page of history and its rate limit. |
 | `iterate_searches.rs` | Walking the history and resuming from a rate limit. |
 | `idempotency_key.rs` | Creating a key once and storing it with the work. |
-| `custom_transport.rs` | Wrapping a reqwest client as a `Transport`, redirects off. |
+| `custom_transport.rs` | Supplying a configured `reqwest::Client`, redirects off. |
 | `configuration.rs` | `Client::builder()` options. |
 | `handle_errors.rs` | An arm for every error kind, with request IDs. |
 | `catch_errors.rs` | The handful of error kinds most callers handle. |
@@ -28,7 +28,7 @@ Each core example is one file in this directory and runs against the API (or the
 | `serverless.rs` | `start_search()` with a short deadline and a stored key. |
 | `verify_webhook.rs` | Checking raw webhook bytes and headers. |
 | `sign_webhook.rs` | Signing the sample body for a handler test. |
-| `testing.rs` | Testing with an injected transport and signed webhooks. |
+| `testing.rs` | Testing with an injected `reqwest::Client` and signed webhooks. |
 
 Run a core example with `ALSOASKED_API_KEY` set to a sandbox key:
 

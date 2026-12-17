@@ -25,8 +25,10 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 - A bound or deadline ends with `SearchWaitTimeoutError`, `SearchOutcomeUnknownError` or `ApiTimeoutError` by state; a 429 sleep cut by a deadline is `ApiTimeoutError`.
 - DELETE treats a typed `not_found` on a retry after a lost response or 5xx as success without a confirming GET.
 - Server-supplied response text and headers return as received instead of being redacted.
+- `http_client` takes a `reqwest::Client`; the built-in client keeps redirects off and an injected client keeps its own redirect policy and timeouts.
 
 ### Removed
 
 - API v1 webhook bodies are rejected as malformed; the webhook format is always `v1.1`.
 - `Search::is_deleted()` and `SearchSummary::is_deleted()`; read the `deleted` field instead.
+- The public `Transport` trait and `PartialFailure` type; inject a `reqwest::Client` with `http_client` instead.

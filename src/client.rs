@@ -534,10 +534,11 @@ impl ClientBuilder {
     /// and 30 seconds for everything else. Zero is a configuration error from
     /// [`ClientBuilder::build`].
     ///
-    /// The built-in transport maps this to reqwest's total request timeout, covering connect,
-    /// response headers and body. The 30-second body inactivity limit maps to reqwest's read
-    /// timeout, which bounds each read and the wait for response headers. A custom [`Transport`]
-    /// receives the attempt's timeout and decides what it covers.
+    /// The built-in client maps this to reqwest's total request timeout, covering connect, response
+    /// headers and body. The 30-second body inactivity limit maps to reqwest's read timeout, which
+    /// bounds each read and the wait for response headers. An injected [`reqwest::Client`] receives
+    /// the same per-request timeout; its own client-level timeouts and redirect policy stay as
+    /// configured.
     pub fn request_timeout(mut self, request_timeout: Duration) -> Self {
         self.request_timeout = Some(request_timeout);
         self
@@ -559,9 +560,28 @@ impl ClientBuilder {
         self
     }
 
-    /// Sends requests through your own [`Transport`] instead of the built-in one.
-    pub fn http_client<T: Transport>(mut self, transport: T) -> Self {
-        self.transport = Some(Arc::new(transport));
+    /// Sends requests through your own [`reqwest::Client`] instead of the built-in one.
+    ///
+    /// The injected client supplies the transport (TLS, proxy and connection pooling); the SDK sets
+    /// the URL, headers and per-request timeout. The injected client keeps its own redirect policy,
+    /// so disable redirects in it, for example with
+    /// `reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())`; a redirect would
+    /// send the API key to the new host. The built-in client uses `Policy::none()` and the 30-second
+    /// body inactivity read timeout.
+    ///
+    /// Available with the `rustls` feature, which is enabled by default.
+    #[cfg(feature = "rustls")]
+    pub fn http_client(mut self, client: reqwest::Client) -> Self {
+        self.transport = Some(Arc::new(crate::transport::ReqwestTransport::from_client(
+            client,
+        )));
+        self
+    }
+
+    /// Sets the internal transport seam for conformance and internal tests.
+    #[cfg(all(test, feature = "rustls"))]
+    pub(crate) fn with_transport(mut self, transport: Arc<dyn Transport>) -> Self {
+        self.transport = Some(transport);
         self
     }
 
@@ -595,7 +615,7 @@ impl ClientBuilder {
     ///
     /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for an invalid key, base URL,
     /// environment, zero `request_timeout` or `user_agent_suffix`, or when the `rustls` feature is
-    /// off and no transport was set.
+    /// off.
     pub fn build(self) -> Result<Client, Error> {
         let config = make_config(ConfigOptions {
             api_key: &self.api_key,
@@ -620,7 +640,7 @@ impl ClientBuilder {
                 #[cfg(not(feature = "rustls"))]
                 {
                     return Err(Error::configuration(
-                        "The built-in transport needs the `rustls` feature; pass one with http_client.",
+                        "The built-in client needs the `rustls` feature.",
                     ));
                 }
             }
@@ -644,7 +664,7 @@ impl fmt::Debug for ClientBuilder {
             .field("request_timeout", &self.request_timeout)
             .field("max_retries", &self.max_retries)
             .field("max_retry_wait", &self.max_retry_wait)
-            .field("transport", &self.transport)
+            .field("http_client", &self.transport.is_some())
             .field("user_agent_suffix", &self.user_agent_suffix)
             .field("logger", &self.logger.is_some())
             .finish_non_exhaustive()

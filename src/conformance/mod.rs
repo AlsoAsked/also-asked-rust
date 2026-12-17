@@ -1,6 +1,5 @@
 //! The conformance suite: scenarios, webhook vectors and the central checker run.
 
-mod clock;
 mod corpus;
 mod mock;
 mod normalise;
@@ -386,7 +385,7 @@ async fn conformance_scenarios_and_vectors() {
                         key,
                         HashMap::from([(
                             "socket".to_owned(),
-                            "reqwest's default client follows redirects; the README's injected transport turns them off"
+                            "reqwest's default client follows redirects; the README's injected client turns them off"
                                 .to_owned(),
                         )]),
                     );

@@ -14,15 +14,15 @@ use jiff::Timestamp;
 
 use serde_json::{Map, Value};
 
-use crate::conformance::clock::VirtualClock;
 use crate::conformance::corpus::{base64_decode, reply_body};
 use crate::conformance::normalise;
-use crate::time::{format_imf_fixdate, parse_rfc3339};
+use crate::seams::VirtualTime;
+use crate::time::format_imf_fixdate;
 use crate::transport::{PartialFailure, Transport};
 
 /// The mutable state shared by the scripted transport.
 pub(crate) struct ScriptState {
-    pub clock: Arc<VirtualClock>,
+    pub clock: VirtualTime,
     pub exchanges: Vec<Value>,
     pub base_path: String,
     pub pointer: usize,
@@ -60,7 +60,7 @@ impl ScriptedTransport {
     /// Creates the transport from a scenario.
     pub(crate) fn new(
         scenario: &Value,
-        clock: Arc<VirtualClock>,
+        clock: VirtualTime,
         base_path: String,
         body_inactivity_limit: Duration,
     ) -> Self {
@@ -104,12 +104,7 @@ impl ScriptedTransport {
             .collect();
         let lane_started = vec![None; lanes.len()];
         let lane_positions = vec![0; lanes.len()];
-        let start = scenario
-            .get("clock")
-            .and_then(|clock| clock.get("start"))
-            .and_then(Value::as_str)
-            .and_then(parse_rfc3339)
-            .unwrap_or(Timestamp::UNIX_EPOCH);
+        let start = clock.start();
         let server_offset = scenario
             .get("clock")
             .and_then(|clock| clock.get("serverOffset"))
@@ -335,9 +330,9 @@ impl Transport for ScriptedTransport {
             let body_json = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
             let body_present = !body.is_empty();
             let time_to_headers = normalise::number(timeout.as_secs_f64());
-            let (exchange, clock, start, server_offset, window_start, body_limit) = {
+            let (exchange, start, server_offset, window_start, body_limit) = {
                 let mut state = lock(&shared);
-                let now = state.clock.mono();
+                let now = state.clock.elapsed();
                 let chosen =
                     choose_exchange(&mut state, &method, &relative_path, key_header.as_deref());
                 let (exchange, window_start) = if let Some(index) = chosen {
@@ -401,18 +396,10 @@ impl Transport for ScriptedTransport {
                     }
                     return Ok(response);
                 }
-                let clock = state.clock.clone();
                 let start = state.start;
                 let server_offset = state.server_offset;
                 let body_limit = state.body_inactivity_limit;
-                (
-                    exchange,
-                    clock,
-                    start,
-                    server_offset,
-                    window_start,
-                    body_limit,
-                )
+                (exchange, start, server_offset, window_start, body_limit)
             };
             let reply = exchange.get("reply").cloned().unwrap_or(Value::Null);
             let status = reply
@@ -421,8 +408,11 @@ impl Transport for ScriptedTransport {
                 .and_then(|value| u16::try_from(value).ok())
                 .unwrap_or(200);
             let fault = reply.get("fault").and_then(Value::as_str);
+            let end = tokio::time::Instant::now()
+                .checked_add(timeout)
+                .unwrap_or_else(tokio::time::Instant::now);
             if fault == Some("timeout") {
-                clock.delay(timeout).await;
+                tokio::time::sleep(timeout).await;
                 return Err(boxed_error(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "scripted timeout",
@@ -437,14 +427,15 @@ impl Transport for ScriptedTransport {
             if let Some(delay) = reply.get("delayHeaders").and_then(Value::as_f64) {
                 let delay = duration_from_seconds(delay);
                 if !delay.is_zero() {
-                    if delay >= timeout {
-                        clock.delay(timeout).await;
+                    let remaining = end.saturating_duration_since(tokio::time::Instant::now());
+                    if delay >= remaining {
+                        tokio::time::sleep(remaining).await;
                         return Err(boxed_error(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             "scripted slow headers",
                         )));
                     }
-                    clock.delay(delay).await;
+                    tokio::time::sleep(delay).await;
                 }
             }
             let mut headers = HeaderMap::new();
@@ -541,27 +532,11 @@ impl Transport for ScriptedTransport {
             {
                 let gap = duration_from_seconds(gap_seconds);
                 if !gap.is_zero() {
-                    let stop = if gap > body_limit { body_limit } else { gap };
-                    let now = clock.mono();
-                    let target = now.saturating_add(stop);
-                    if let Some((event, is_cancel)) = clock.next_event_between(now, target) {
-                        if is_cancel {
-                            clock.delay(event.saturating_sub(now)).await;
-                        } else {
-                            clock.advance_to(event);
-                        }
-                        return Err(boxed_error(PartialFailure {
-                            status,
-                            headers,
-                            timed_out: true,
-                            cause: Box::new(std::io::Error::new(
-                                std::io::ErrorKind::TimedOut,
-                                "scripted body cut at a bound",
-                            )),
-                        }));
-                    }
-                    clock.delay(stop).await;
-                    if gap > body_limit {
+                    let remaining = end.saturating_duration_since(tokio::time::Instant::now());
+                    let body_limit_stop = gap.min(body_limit);
+                    let stop = body_limit_stop.min(remaining);
+                    tokio::time::sleep(stop).await;
+                    if stop < gap {
                         return Err(boxed_error(PartialFailure {
                             status,
                             headers,

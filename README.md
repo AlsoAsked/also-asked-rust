@@ -338,10 +338,10 @@ whole flow.
 | Option | Default | What it does |
 |---|---|---|
 | `environment` | from the key | Insist on `Environment::SANDBOX` or `Environment::LIVE`; a key for the other one is a `Configuration` error. Use it in tests. |
-| `request_timeout` | 30 seconds, or 130 for `perform_search()` | How long each attempt may take; the built-in transport maps it to reqwest's request timeout (connect, headers and body). |
+| `request_timeout` | 30 seconds, or 130 for `perform_search()` | How long each attempt may take; the built-in client maps it to reqwest's request timeout (connect, headers and body). |
 | `max_retries` | 2 | Automatic retries. 0 turns them off. |
 | `max_retry_wait` | 60 seconds | The longest rate-limit wait the SDK sleeps through before it returns the error instead. |
-| `http_client` | reqwest with rustls | Your own `Transport`. Turn redirects off in it, or a redirect would send your API key to another host. |
+| `http_client` | reqwest with rustls | Your own `reqwest::Client`. Turn redirects off in it with `reqwest::redirect::Policy::none()`, or a redirect would send your API key to another host. |
 | `base_url` | from the key | Another server, such as a mock. `from_env()` also reads `ALSOASKED_BASE_URL`. |
 | `user_agent_suffix` | none | Text added to the `User-Agent` header. |
 | `logger` | none | A logging hook that receives human-readable diagnostics for request attempts, retries and responses. |
@@ -349,8 +349,9 @@ whole flow.
 `with_request_timeout()`, `with_max_retries()` and `with_max_retry_wait()` return a new `Client` that uses those
 values for its calls, leaving the original unchanged.
 
-The built-in transport maps the 30-second body inactivity limit to reqwest's read timeout, which bounds each read and
-the wait for response headers.
+The built-in client maps the 30-second body inactivity limit to reqwest's read timeout, which bounds each read and
+the wait for response headers. An injected `reqwest::Client` receives the per-request timeout but keeps its own
+redirect policy and any client-level timeouts.
 
 `perform_search()`, `start_search()` and `wait_for_search()` take `.deadline()`, and `perform_search()` and
 `wait_for_search()` take `.wait_timeout()`.
@@ -360,8 +361,8 @@ the wait for response headers.
 Use a sandbox key and `.environment(Environment::SANDBOX)`, so a test can never spend live credits.
 
 To test without the network, serve canned responses from a local HTTP server and point the client at it with
-`base_url`; [wiremock](https://crates.io/crates/wiremock) is the usual choice. A custom `Transport` is for changing
-the HTTP stack (TLS, proxy, connection pool), not for mocking.
+`base_url`; [wiremock](https://crates.io/crates/wiremock) is the usual choice. A custom `reqwest::Client` is for
+changing the HTTP stack (TLS, proxy, connection pool), not for mocking; turn redirects off in it.
 
 To test your webhook handler, `testing::sign_webhook_for_testing()` signs a sample body the way AlsoAsked does:
 

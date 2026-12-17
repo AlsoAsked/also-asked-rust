@@ -1,16 +1,14 @@
 //! Running one conformance scenario in process or through the mock server.
 
 use core::time::Duration;
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::Config;
-use crate::conformance::clock::{VirtualClock, parse_clock_start};
 use crate::conformance::corpus::{
     api_key_of, base64_decode, load_vector, number_of, replace_placeholders, seconds, vector_key,
 };
@@ -19,9 +17,11 @@ use crate::conformance::normalise;
 use crate::conformance::script::{MarkerTransport, ScriptState, ScriptedTransport};
 use crate::conformance::state::{StepOutcome, StepSuccess};
 use crate::conformance::vectors::timestamp_from_seconds;
-use crate::seams::Seams;
-use crate::transport::Transport;
+use crate::seams::{Seams, VirtualTime};
+use crate::time::parse_rfc3339;
+use crate::transport::{ReqwestTransport, Transport, socket_block_on};
 use crate::{Client, Coordinates, Environment, Error, IdempotencyKey, Language, Region};
+use jiff::Timestamp;
 
 /// Which conformance pass to run.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -237,15 +237,14 @@ pub(crate) fn value_outcome(
 
 /// A scenario's runtime seams and shared step outcomes.
 struct Runtime {
-    clock: Arc<VirtualClock>,
+    origin: tokio::time::Instant,
     seams: Seams,
     key_seam: Arc<KeySeam>,
     outcomes: Arc<Mutex<HashMap<String, StepOutcome>>>,
-    deadlines: Arc<Mutex<HashMap<Instant, Duration>>>,
 }
 
 impl Runtime {
-    fn new(scenario: &Value, body_limit: Duration) -> Self {
+    fn new(scenario: &Value, body_limit: Duration, paused: bool) -> Self {
         let clock_spec = scenario.get("clock");
         let start = parse_clock_start(clock_spec.and_then(|clock| clock.get("start")));
         let sleep_overrun = seconds(
@@ -257,7 +256,10 @@ impl Runtime {
         } else {
             Duration::ZERO
         };
-        let clock = Arc::new(VirtualClock::new(start, sleep_overrun));
+        let virtual_time = paused.then(|| VirtualTime::new(start, sleep_overrun));
+        let origin = virtual_time
+            .as_ref()
+            .map_or_else(tokio::time::Instant::now, VirtualTime::origin);
         let key_values = scenario.get("keys").and_then(Value::as_array).map(|keys| {
             keys.iter()
                 .filter_map(Value::as_str)
@@ -275,46 +277,38 @@ impl Runtime {
                     .collect::<Vec<f64>>()
             });
         let random = Arc::new(RandomSeam::new(random_values));
-        let now_clock = clock.clone();
-        let mono_clock = clock.clone();
-        let sleep_clock = clock.clone();
-        let wait_clock = clock.clone();
         let key_seam_for_seams = key_seam.clone();
         let random_for_seams = random.clone();
-        let deadlines: Arc<Mutex<HashMap<Instant, Duration>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let deadline_map = deadlines.clone();
         let seams = Seams {
-            now: Arc::new(move || now_clock.now()),
-            mono: Arc::new(move || mono_clock.mono()),
-            sleep: Arc::new(move |duration| {
-                let clock = sleep_clock.clone();
-                Box::pin(async move { clock.sleep(duration).await })
-            }),
             random: Arc::new(move || random_for_seams.draw()),
             key: Arc::new(move || key_seam_for_seams.next()),
             body_inactivity_limit: body_limit,
-            deadline_remaining: Arc::new(move |instant| {
-                if let Some(duration) = lock(&deadline_map).get(&instant).copied() {
-                    duration
-                } else {
-                    instant.saturating_duration_since(Instant::now())
-                }
-            }),
-            wait_until: Arc::new(move |end| {
-                wait_clock.register_bound(end);
-                let clock = wait_clock.clone();
-                Box::pin(async move { clock.wait_cancel(end).await })
-            }),
+            virtual_time,
         };
         Self {
-            clock,
+            origin,
             seams,
             key_seam,
             outcomes: Arc::new(Mutex::new(HashMap::new())),
-            deadlines,
         }
     }
+
+    fn elapsed(&self) -> Duration {
+        tokio::time::Instant::now().saturating_duration_since(self.origin)
+    }
+
+    fn instant_at(&self, elapsed: Duration) -> tokio::time::Instant {
+        self.origin
+            .checked_add(elapsed)
+            .unwrap_or_else(tokio::time::Instant::now)
+    }
+}
+
+fn parse_clock_start(value: Option<&Value>) -> Timestamp {
+    value
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339)
+        .unwrap_or_else(|| parse_rfc3339("2026-12-01T12:00:00Z").unwrap_or(Timestamp::UNIX_EPOCH))
 }
 
 fn resolve_env_text(text: &str, placeholders: &HashMap<String, String>) -> String {
@@ -389,23 +383,52 @@ fn call_duration(value: &Value, name: &str) -> Result<Duration, Error> {
     Ok(Duration::from_secs_f64(amount))
 }
 
-fn deadline_from(
-    value: &Value,
-    deadlines: &Arc<Mutex<HashMap<Instant, Duration>>>,
-) -> Result<Instant, Error> {
+fn deadline_from(value: &Value, seams: &Seams) -> Result<Instant, Error> {
     let duration = call_duration(value, "deadline")?;
     let instant = Instant::now()
         .checked_add(duration)
         .unwrap_or_else(Instant::now);
-    lock(deadlines).insert(instant, duration);
+    if let Some(time) = &seams.virtual_time {
+        time.register_deadline(instant, duration);
+    }
     Ok(instant)
 }
 
 type ScriptHandle = Option<Arc<Mutex<ScriptState>>>;
 
-mod support {
-    use crate::{PartialFailure, Transport};
-    include!("../../examples/support/my_http_client.rs");
+fn build_reqwest_client_result(
+    kind: &str,
+    body_limit: Duration,
+    proxy: Option<&str>,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder();
+    match kind {
+        "sdk" => {
+            builder = builder
+                .redirect(reqwest::redirect::Policy::none())
+                .read_timeout(body_limit);
+        }
+        "readme-form" => {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        "marker-header" => {
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert(
+                reqwest::header::HeaderName::from_static("x-injected-client"),
+                reqwest::header::HeaderValue::from_static("1"),
+            );
+            builder = builder.default_headers(headers);
+        }
+        _ => {}
+    }
+    if let Some(proxy_url) = proxy {
+        let proxy = reqwest::Proxy::all(proxy_url)
+            .map_err(|error| format!("Could not configure the proxy: {error}"))?;
+        builder = builder.proxy(proxy);
+    }
+    builder
+        .build()
+        .map_err(|error| format!("Could not create the HTTP client: {error}"))
 }
 
 /// Builds the client a scenario describes, with the pass's transport and seams.
@@ -419,6 +442,7 @@ fn build_client(
     runtime: &Runtime,
     pass: Pass,
     mock_base: Option<&str>,
+    wire_only: bool,
 ) -> Result<(Client, ScriptHandle), Error> {
     let default_spec = json!({"apiKey": "$sandboxKey"});
     let spec = scenario.get("client").unwrap_or(&default_spec);
@@ -541,9 +565,14 @@ fn build_client(
         .filter(|value| !value.is_empty())
         .cloned();
     if pass == Pass::InProcess {
+        let Some(clock) = runtime.seams.virtual_time.clone() else {
+            return Err(Error::configuration(
+                "the in-process pass needs a virtual clock",
+            ));
+        };
         let scripted = ScriptedTransport::new(
             scenario,
-            runtime.clock.clone(),
+            clock,
             base_path_of(&effective_base),
             seams.body_inactivity_limit,
         );
@@ -553,58 +582,33 @@ fn build_client(
         } else {
             Arc::new(scripted)
         };
-        builder = builder.http_client(ArcTransport { inner: transport });
-    } else if let Some(proxy_url) = proxy_url {
-        let transport = crate::transport::ReqwestTransport::with_proxy(
-            seams.body_inactivity_limit,
-            Some(&proxy_url),
-        )?;
-        builder = builder.http_client(transport);
-    } else if http_kind == "marker-header" {
-        let transport = crate::transport::ReqwestTransport::new(seams.body_inactivity_limit)?;
-        builder = builder.http_client(MarkerTransport { inner: transport });
-    } else if http_kind == "default" {
-        let transport = support::MyHttpClient::new(Arc::new(AtomicUsize::new(0)), true, None)
-            .map_err(|error| Error::configuration(error.to_string()))?;
-        builder = builder.http_client(transport);
-    } else if http_kind == "readme-form" {
-        let transport = support::MyHttpClient::new(Arc::new(AtomicUsize::new(0)), false, None)
-            .map_err(|error| Error::configuration(error.to_string()))?;
-        builder = builder.http_client(transport);
+        builder = builder.with_transport(transport);
+    } else if wire_only {
+        if let Some(proxy_url) = proxy_url {
+            let transport =
+                ReqwestTransport::with_proxy(seams.body_inactivity_limit, Some(&proxy_url))?;
+            builder = builder.with_transport(Arc::new(transport));
+        } else if http_kind != "sdk" {
+            let client = build_reqwest_client_result(http_kind, seams.body_inactivity_limit, None)
+                .map_err(Error::configuration)?;
+            builder = builder.http_client(client);
+        }
+    } else {
+        let kind = http_kind.to_owned();
+        let proxy_owned = proxy_url.clone();
+        let client = socket_block_on(async move {
+            build_reqwest_client_result(&kind, seams.body_inactivity_limit, proxy_owned.as_deref())
+        })
+        .map_err(Error::configuration)?;
+        if http_kind == "sdk" {
+            builder = builder.with_transport(Arc::new(ReqwestTransport::blocking(client)));
+        } else {
+            builder = builder.http_client(client.clone());
+            builder = builder.with_transport(Arc::new(ReqwestTransport::blocking(client)));
+        }
     }
     let client = builder.build()?;
     Ok((client, script_state))
-}
-
-/// A delegating transport so an `Arc<dyn Transport>` fits the generic builder method.
-struct ArcTransport {
-    inner: Arc<dyn Transport>,
-}
-
-impl core::fmt::Debug for ArcTransport {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("ArcTransport").finish_non_exhaustive()
-    }
-}
-
-impl Transport for ArcTransport {
-    fn send(
-        &self,
-        request: http::Request<bytes::Bytes>,
-        timeout: Duration,
-    ) -> core::pin::Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        http::Response<bytes::Bytes>,
-                        Box<dyn std::error::Error + Send + Sync>,
-                    >,
-                > + Send
-                + '_,
-        >,
-    > {
-        self.inner.send(request, timeout)
-    }
 }
 
 struct StepSuccessFull {
@@ -817,7 +821,6 @@ async fn call_one(
     call: &str,
     args: Value,
     outcomes: &Arc<Mutex<HashMap<String, StepOutcome>>>,
-    deadlines: &Arc<Mutex<HashMap<Instant, Duration>>>,
 ) -> Result<StepSuccess, CallFailure> {
     let resolved = resolve_arg(&args, outcomes).map_err(CallFailure::Binding)?;
     let argument_map = resolved.as_object().cloned().unwrap_or_default();
@@ -848,7 +851,7 @@ async fn call_one(
                 builder
             };
             if let Some(deadline) = argument_map.get("deadline") {
-                builder = builder.deadline(deadline_from(deadline, deadlines)?);
+                builder = builder.deadline(deadline_from(deadline, &client.inner.seams)?);
             }
             let search = builder.await?;
             Ok(StepSuccess {
@@ -878,7 +881,7 @@ async fn call_one(
             let builder = client.start_search(terms);
             let mut builder = add_search_inputs(builder, &argument_map)?;
             if let Some(deadline) = argument_map.get("deadline") {
-                builder = builder.deadline(deadline_from(deadline, deadlines)?);
+                builder = builder.deadline(deadline_from(deadline, &client.inner.seams)?);
             }
             let search = builder.await?;
             Ok(StepSuccess {
@@ -953,7 +956,7 @@ async fn call_one(
                 builder = builder.wait_timeout(call_duration(wait, "wait_timeout")?);
             }
             if let Some(deadline) = argument_map.get("deadline") {
-                builder = builder.deadline(deadline_from(deadline, deadlines)?);
+                builder = builder.deadline(deadline_from(deadline, &client.inner.seams)?);
             }
             let search = builder.await?;
             Ok(StepSuccess {
@@ -1104,6 +1107,147 @@ fn empty_scenario_observation(pass: Pass) -> Map<String, Value> {
     observation
 }
 
+/// One scenario pass's play result before the socket server verdict is attached.
+struct PlayedScenario {
+    observation: Map<String, Value>,
+    failures: Vec<String>,
+    constructed_error: bool,
+}
+
+/// Runs the client construction and steps for one scenario on the current runtime.
+async fn play_scenario(
+    scenario: &Value,
+    placeholders: &HashMap<String, String>,
+    pass: Pass,
+    mock_base: Option<&str>,
+    wire_only: bool,
+    paused: bool,
+) -> PlayedScenario {
+    let body_limit = body_limit_of(scenario);
+    let runtime = Runtime::new(scenario, body_limit, paused);
+    let expected = scenario.get("expect").cloned().unwrap_or(Value::Null);
+    let built = build_client(scenario, placeholders, &runtime, pass, mock_base, wire_only);
+    let (client, script_state) = match built {
+        Ok(built) => built,
+        Err(error) => {
+            let expected_error = expected
+                .get("construct")
+                .and_then(|construct| construct.get("error"));
+            let mut observation = empty_scenario_observation(pass);
+            observation.insert(
+                "construct".to_owned(),
+                observe_error_outcome(&error, expected_error),
+            );
+            return PlayedScenario {
+                observation,
+                failures: Vec::new(),
+                constructed_error: true,
+            };
+        }
+    };
+    let mut observation = empty_scenario_observation(pass);
+    if let Some(construct) = expected.get("construct") {
+        observation.insert(
+            "construct".to_owned(),
+            value_outcome(
+                construction_value(&client),
+                "Client",
+                None,
+                vec![format!("{client:?}")],
+                Some(construct),
+            ),
+        );
+        if construct.get("error").is_some() {
+            return PlayedScenario {
+                observation,
+                failures: Vec::new(),
+                constructed_error: true,
+            };
+        }
+    }
+    let start_elapsed = runtime.elapsed();
+    let start_real = Instant::now();
+    let played = play_steps(scenario, &client, &runtime).await;
+    let Played {
+        steps: played_steps,
+        failures,
+    } = played;
+    let elapsed = runtime.elapsed().saturating_sub(start_elapsed);
+    let real_time = start_real.elapsed();
+    let expected_steps = expected.get("steps").and_then(Value::as_object);
+    let mut steps = Map::new();
+    for (step_id, step) in played_steps {
+        let expected_step = expected_steps.and_then(|steps| steps.get(&step_id));
+        steps.insert(step_id, observe_step_outcome(&step, expected_step));
+    }
+    observation.insert("steps".to_owned(), Value::Object(steps));
+    observation.insert(
+        "startedAt".to_owned(),
+        normalise::number(start_elapsed.as_secs_f64()),
+    );
+    observation.insert(
+        "elapsed".to_owned(),
+        normalise::number(elapsed.as_secs_f64()),
+    );
+    observation.insert(
+        "realTime".to_owned(),
+        normalise::number(real_time.as_secs_f64()),
+    );
+    observation.insert("keysAsked".to_owned(), json!(runtime.key_seam.asked()));
+    if let Some(script) = &script_state {
+        let requests = lock(script).requests.clone();
+        observation.insert("requests".to_owned(), Value::Array(requests));
+    }
+    PlayedScenario {
+        observation,
+        failures,
+        constructed_error: false,
+    }
+}
+
+/// Runs one scenario under a fresh current-thread Tokio runtime with paused time.
+fn run_paused_play(
+    scenario: Value,
+    placeholders: HashMap<String, String>,
+    pass: Pass,
+    mock_base: Option<String>,
+    wire_only: bool,
+) -> PlayedScenario {
+    let outcome = std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                return PlayedScenario {
+                    observation: empty_scenario_observation(pass),
+                    failures: vec![format!("could not start the paused runtime: {error}")],
+                    constructed_error: true,
+                };
+            }
+        };
+        runtime.block_on(play_scenario(
+            &scenario,
+            &placeholders,
+            pass,
+            mock_base.as_deref(),
+            wire_only,
+            true,
+        ))
+    })
+    .join();
+    match outcome {
+        Ok(played) => played,
+        Err(_) => PlayedScenario {
+            observation: empty_scenario_observation(pass),
+            failures: vec!["the paused scenario worker panicked".to_owned()],
+            constructed_error: true,
+        },
+    }
+}
+
 /// Runs one scenario pass and returns its raw observation and harness problems.
 #[expect(
     clippy::too_many_lines,
@@ -1182,8 +1326,6 @@ pub(crate) async fn observe_scenario(
         session_id = None;
         mock_base = None;
     }
-    let body_limit = body_limit_of(&scenario);
-    let runtime = Runtime::new(&scenario, body_limit);
     let record_proxy = pass == Pass::Socket
         && scenario
             .get("expect")
@@ -1193,106 +1335,51 @@ pub(crate) async fn observe_scenario(
     if record_proxy && let Some(server) = server {
         drop(server.clear_connects().await);
     }
-    let built = build_client(
-        &scenario,
-        &placeholders,
-        &runtime,
-        pass,
-        mock_base.as_deref(),
-    );
-    let expected = scenario.get("expect").cloned().unwrap_or(Value::Null);
-    let (client, script_state) = match built {
-        Ok(built) => built,
-        Err(error) => {
-            let expected_error = expected
-                .get("construct")
-                .and_then(|construct| construct.get("error"));
-            let mut observation = empty_scenario_observation(pass);
-            observation.insert(
-                "construct".to_owned(),
-                observe_error_outcome(&error, expected_error),
-            );
-            return ScenarioObservation {
-                observation: Value::Object(observation),
-                problems: Vec::new(),
-            };
-        }
+    let played = if pass == Pass::InProcess {
+        run_paused_play(scenario, placeholders, pass, None, false)
+    } else if wire_only {
+        play_scenario(
+            &scenario,
+            &placeholders,
+            pass,
+            mock_base.as_deref(),
+            true,
+            false,
+        )
+        .await
+    } else {
+        run_paused_play(scenario, placeholders, pass, mock_base, false)
     };
-    let mut observation = empty_scenario_observation(pass);
-    if let Some(construct) = expected.get("construct") {
-        observation.insert(
-            "construct".to_owned(),
-            value_outcome(
-                construction_value(&client),
-                "Client",
-                None,
-                vec![format!("{client:?}")],
-                Some(construct),
-            ),
-        );
-        if construct.get("error").is_some() {
-            return ScenarioObservation {
-                observation: Value::Object(observation),
-                problems: Vec::new(),
-            };
-        }
-    }
-    let start_mono = runtime.clock.mono();
-    let start_real = Instant::now();
-    let played = play_steps(&scenario, &client, &runtime).await;
-    let Played {
-        steps: played_steps,
+    let PlayedScenario {
+        mut observation,
         mut failures,
+        constructed_error,
     } = played;
-    let elapsed = runtime.clock.mono().saturating_sub(start_mono);
-    let real_time = start_real.elapsed();
-    let expected_steps = expected.get("steps").and_then(Value::as_object);
-    let mut steps = Map::new();
-    for (step_id, step) in played_steps {
-        let expected_step = expected_steps.and_then(|steps| steps.get(&step_id));
-        steps.insert(step_id, observe_step_outcome(&step, expected_step));
-    }
-    observation.insert("steps".to_owned(), Value::Object(steps));
-    observation.insert(
-        "startedAt".to_owned(),
-        normalise::number(start_mono.as_secs_f64()),
-    );
-    observation.insert(
-        "elapsed".to_owned(),
-        normalise::number(elapsed.as_secs_f64()),
-    );
-    observation.insert(
-        "realTime".to_owned(),
-        normalise::number(real_time.as_secs_f64()),
-    );
-    observation.insert("keysAsked".to_owned(), json!(runtime.key_seam.asked()));
-    if let Some(script) = &script_state {
-        let requests = lock(script).requests.clone();
-        observation.insert("requests".to_owned(), Value::Array(requests));
-    }
-    if pass == Pass::Socket
-        && let Some(server) = server
-        && let Some(session_id) = session_id.as_deref()
-    {
-        match server.verdict(session_id).await {
-            Ok(verdict) => {
-                let mut server_observation = Map::new();
-                for name in ["failures", "unconsumed", "unchecked"] {
-                    if let Some(value) = verdict.get(name).cloned() {
-                        server_observation.insert(name.to_owned(), value);
+    if !constructed_error {
+        if pass == Pass::Socket
+            && let Some(server) = server
+            && let Some(session_id) = session_id.as_deref()
+        {
+            match server.verdict(session_id).await {
+                Ok(verdict) => {
+                    let mut server_observation = Map::new();
+                    for name in ["failures", "unconsumed", "unchecked"] {
+                        if let Some(value) = verdict.get(name).cloned() {
+                            server_observation.insert(name.to_owned(), value);
+                        }
                     }
+                    observation.insert("server".to_owned(), Value::Object(server_observation));
                 }
-                observation.insert("server".to_owned(), Value::Object(server_observation));
+                Err(error) => failures.push(format!("could not read the mock verdict: {error}")),
             }
-            Err(error) => failures.push(format!("could not read the mock verdict: {error}")),
         }
-    }
-    if record_proxy && let Some(server) = server {
-        let connects = server.connects().await.unwrap_or_default();
-        observation.insert(
-            "proxySawConnect".to_owned(),
-            Value::Bool(!connects.is_empty()),
-        );
+        if record_proxy && let Some(server) = server {
+            let connects = server.connects().await.unwrap_or_default();
+            observation.insert(
+                "proxySawConnect".to_owned(),
+                Value::Bool(!connects.is_empty()),
+            );
+        }
     }
     ScenarioObservation {
         observation: Value::Object(observation),
@@ -1440,10 +1527,6 @@ struct Played {
     failures: Vec<String>,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "playing the steps runs sequential and parallel calls, timing and cancellation"
-)]
 async fn play_steps(scenario: &Value, client: &Client, runtime: &Runtime) -> Played {
     let mut steps = HashMap::new();
     let mut failures = Vec::new();
@@ -1468,32 +1551,20 @@ async fn play_steps(scenario: &Value, client: &Client, runtime: &Runtime) -> Pla
             .unwrap_or_else(|| vec![step.clone()]);
         if let Some(at) = step.get("at").and_then(number_of) {
             let target = Duration::from_secs_f64(at.max(0.0));
-            if target < runtime.clock.mono() {
+            if target < runtime.elapsed() {
                 failures.push(format!(
                     "step {} at {at} is before the previous step ended",
                     step.get("id").and_then(Value::as_str).unwrap_or("")
                 ));
                 break;
             }
-            runtime.clock.advance_to(target);
+            let instant = runtime.instant_at(target);
+            if instant > tokio::time::Instant::now() {
+                tokio::time::sleep_until(instant).await;
+            }
             tokio::task::yield_now().await;
         }
-        let step_start = runtime.clock.mono();
-        let mut durations = Vec::new();
-        for call in &calls {
-            let call_id = call.get("id").and_then(Value::as_str).unwrap_or("");
-            if let Some(args) = call.get("args").and_then(Value::as_object) {
-                for name in ["waitTimeout", "deadline"] {
-                    if let Some(bound) = args.get(name)
-                        && let Some(amount) = bound.get("seconds").and_then(Value::as_f64)
-                    {
-                        durations.push(Duration::from_secs_f64(amount.max(0.0)));
-                    }
-                }
-            }
-            let _ = call_id;
-        }
-        runtime.clock.watch_bounds(&durations);
+        let step_start = runtime.elapsed();
         let mut cancel_targets: HashMap<String, Duration> = HashMap::new();
         for cancel in &cancels {
             let target_id = cancel.get("cancel").and_then(Value::as_str).unwrap_or("");
@@ -1515,7 +1586,6 @@ async fn play_steps(scenario: &Value, client: &Client, runtime: &Runtime) -> Pla
                 ));
                 continue;
             }
-            runtime.clock.register_event(target);
             cancel_targets.insert(target_id.to_owned(), target);
         }
         for call in &calls {
@@ -1528,10 +1598,9 @@ async fn play_steps(scenario: &Value, client: &Client, runtime: &Runtime) -> Pla
             let args = call.get("args").cloned().unwrap_or_else(|| json!({}));
             let client_clone = client.clone();
             let outcomes = runtime.outcomes.clone();
-            let deadlines = runtime.deadlines.clone();
             let outcome = if let Some(target) = cancel_targets.get(&call_id).copied() {
-                let call_future = call_one(&client_clone, call_name, args, &outcomes, &deadlines);
-                let cancel_future = runtime.clock.wait_cancel(target);
+                let call_future = call_one(&client_clone, call_name, args, &outcomes);
+                let cancel_future = tokio::time::sleep_until(runtime.instant_at(target));
                 tokio::pin!(call_future);
                 tokio::pin!(cancel_future);
                 tokio::select! {
@@ -1543,7 +1612,7 @@ async fn play_steps(scenario: &Value, client: &Client, runtime: &Runtime) -> Pla
                     result = &mut call_future => finish_call(result),
                 }
             } else {
-                finish_call(call_one(&client_clone, call_name, args, &outcomes, &deadlines).await)
+                finish_call(call_one(&client_clone, call_name, args, &outcomes).await)
             };
             lock(&runtime.outcomes).insert(call_id.clone(), outcome.outcome.clone());
             steps.insert(call_id.clone(), outcome);

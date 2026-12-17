@@ -5,28 +5,25 @@ use core::time::Duration;
 use crate::defaults::{
     BACKOFF_BASE, BACKOFF_CAP, CONFLICT_INTERVAL_CAP, CONFLICT_MINIMUM_WAIT, RETRY_AFTER_JITTER,
 };
-use crate::seams::MonoFn;
-
-/// A bound on the time a call may take, on the monotonic clock seam.
+/// A bound on the time a call may take, on Tokio's monotonic clock.
 #[derive(Clone)]
 pub(crate) struct Bound {
-    mono: MonoFn,
-    end: Duration,
+    end: tokio::time::Instant,
 }
 
 impl Bound {
     /// A bound starting now and lasting `duration`.
-    pub(crate) fn new(mono: MonoFn, duration: Duration) -> Self {
-        let now = mono();
+    pub(crate) fn new(duration: Duration) -> Self {
+        let now = tokio::time::Instant::now();
         Self {
-            mono,
-            end: now.saturating_add(duration),
+            end: now.checked_add(duration).unwrap_or(now),
         }
     }
 
     /// The time left, never below zero.
     pub(crate) fn remaining(&self) -> Duration {
-        self.end.saturating_sub((self.mono)())
+        self.end
+            .saturating_duration_since(tokio::time::Instant::now())
     }
 
     /// Whether no time is left.
@@ -34,8 +31,8 @@ impl Bound {
         self.remaining().is_zero()
     }
 
-    /// The absolute end of the bound on the monotonic seam.
-    pub(crate) fn end(&self) -> Duration {
+    /// The absolute end of the bound on Tokio's clock.
+    pub(crate) fn end(&self) -> tokio::time::Instant {
         self.end
     }
 }

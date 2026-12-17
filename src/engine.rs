@@ -244,7 +244,7 @@ impl crate::client::Inner {
             exchange.last_timeout = time_to_headers;
             let request = self.build_request(&exchange, async_flag)?;
             let target = request_target(&exchange.spec);
-            let sent_at = (self.seams.now)();
+            let sent_at = self.seams.now();
             exchange.last_attempt_at = Some(sent_at);
             self.log(format_args!(
                 "alsoasked: request {} {} (attempt {}, timeout {} ms)",
@@ -343,12 +343,11 @@ impl crate::client::Inner {
         &self,
         request: HttpRequest<Bytes>,
         timeout: Duration,
-        wait_end: Option<Duration>,
+        wait_end: Option<tokio::time::Instant>,
     ) -> Sent {
         let result = if let Some(end) = wait_end {
             let send_future = self.transport.send(request, timeout);
-            let wait_future = (self.seams.wait_until)(end);
-            match race_bound(send_future, wait_future).await {
+            match race_bound(send_future, end).await {
                 Some(result) => result,
                 None => {
                     return Sent::None {
@@ -372,7 +371,7 @@ impl crate::client::Inner {
                     status,
                     headers,
                     body,
-                    arrived_at: (self.seams.now)(),
+                    arrived_at: self.seams.now(),
                     typed: std::sync::OnceLock::new(),
                 };
                 Sent::Whole(reply)
@@ -383,7 +382,7 @@ impl crate::client::Inner {
                         status: partial.status,
                         headers: partial.headers,
                         body: Bytes::new(),
-                        arrived_at: (self.seams.now)(),
+                        arrived_at: self.seams.now(),
                         typed: std::sync::OnceLock::new(),
                     };
                     if (200..300).contains(&partial.status) {
@@ -506,8 +505,7 @@ impl crate::client::Inner {
             sleep.as_millis(),
             exchange.attempt_number
         ));
-        let sleep_future = (self.seams.sleep)(sleep);
-        sleep_future.await;
+        self.seams.sleep(sleep, cut).await;
         if cut {
             return Err(builder.deadline_error(exchange, Some(reply)));
         }
@@ -547,8 +545,7 @@ impl crate::client::Inner {
             sleep.as_millis(),
             exchange.attempt_number
         ));
-        let sleep_future = (self.seams.sleep)(sleep);
-        sleep_future.await;
+        self.seams.sleep(sleep, cut).await;
         if cut {
             return Err(builder.deadline_error(exchange, partial_reply));
         }
@@ -584,8 +581,9 @@ impl crate::client::Inner {
 /// Polls `send` first, then the call's bound, resolving the bound when it wins.
 async fn race_bound(
     mut send: TransportFuture<'_>,
-    mut wait: Pin<Box<dyn Future<Output = ()> + Send>>,
+    end: tokio::time::Instant,
 ) -> Option<TransportResult> {
+    let mut wait = Box::pin(tokio::time::sleep_until(end));
     poll_fn(|context| {
         if let Poll::Ready(result) = send.as_mut().poll(context) {
             return Poll::Ready(Some(result));

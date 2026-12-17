@@ -4,16 +4,11 @@
 //! Without `ALSOASKED_API_KEY` (or `ALSOASKED_SANDBOX_KEY`) it skips, unless `ALSOASKED_SMOKE_RELEASE=1`,
 //! which makes a missing key or a low threshold fail.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use alsoasked::{Client, Environment, ErrorKind};
-
-mod support {
-    use alsoasked::{PartialFailure, Transport};
-    include!("../examples/support/my_http_client.rs");
-}
 
 const MIN_CREDITS: i64 = 40;
 const MIN_RATE_REMAINING: i64 = 40;
@@ -23,20 +18,19 @@ const TERMS: [&str; 2] = ["alsoasked sandbox smoke", "when to plant broad beans"
 fn make_client(
     api_key: &str,
     requests: &Arc<AtomicUsize>,
-    version: &Arc<Mutex<Option<http::Version>>>,
     max_retries: u32,
     max_retry_wait: Duration,
 ) -> Client {
-    let http =
-        match support::MyHttpClient::new(Arc::clone(requests), false, Some(Arc::clone(version))) {
-            Ok(client) => client,
-            Err(error) => panic!("reqwest client: {error}"),
-        };
+    let counter = Arc::clone(requests);
     let built = Client::builder(api_key)
         .environment(Environment::SANDBOX)
         .max_retries(max_retries)
         .max_retry_wait(max_retry_wait)
-        .http_client(http)
+        .logger(move |message| {
+            if message.contains("alsoasked: request ") {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        })
         .build();
     match built {
         Ok(client) => client,
@@ -64,17 +58,15 @@ async fn sandbox_smoke_suite() {
     };
     let release = std::env::var("ALSOASKED_SMOKE_RELEASE").as_deref() == Ok("1");
     let requests = Arc::new(AtomicUsize::new(0));
-    let version = Arc::new(Mutex::new(None));
-    let client = make_client(&api_key, &requests, &version, 2, Duration::from_secs(60));
+    let client = make_client(&api_key, &requests, 2, Duration::from_secs(60));
     let account = client.get_account().await.expect("get_account");
     let remaining = account
         .meta
         .rate_limit
         .as_ref()
         .map_or(MIN_RATE_REMAINING, |limit| limit.remaining);
-    let negotiated = version.lock().ok().and_then(|slot| *slot);
     println!(
-        "sandbox account reachable; credits={} rate_remaining={remaining} http={negotiated:?}",
+        "sandbox account reachable; credits={} rate_remaining={remaining}",
         account.credits
     );
     if account.credits < MIN_CREDITS || remaining < MIN_RATE_REMAINING {
@@ -142,7 +134,7 @@ async fn sandbox_smoke_suite() {
 
     for (retries, wait) in [(0, Duration::from_secs(60)), (2, Duration::ZERO)] {
         let single_requests = Arc::new(AtomicUsize::new(0));
-        let single = make_client(&api_key, &single_requests, &version, retries, wait);
+        let single = make_client(&api_key, &single_requests, retries, wait);
         let error = single
             .start_search(["[rate_limit]"])
             .await
