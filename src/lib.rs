@@ -19,7 +19,7 @@
 
 mod client;
 mod config;
-#[cfg(all(test, feature = "webhooks", feature = "rustls"))]
+#[cfg(all(test, feature = "webhooks", feature = "client"))]
 mod conformance;
 mod decode;
 mod defaults;
@@ -62,6 +62,7 @@ pub use models::{
 };
 pub use pager::SearchPager;
 pub use request::{PerformSearchRequest, SearchInputs, StartSearchRequest, WaitForSearchRequest};
+pub use reqwest;
 #[cfg(feature = "webhooks")]
 pub use webhook::verify_webhook;
 

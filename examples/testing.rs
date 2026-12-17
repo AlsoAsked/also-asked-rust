@@ -34,12 +34,9 @@ fn serve_account() -> std::io::Result<String> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let base_url = serve_account()?;
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
     let client = Client::builder("aa-sandbox-0000000000000000")
         .base_url(&base_url)
-        .http_client(http)
+        .http_client(reqwest::Client::builder())
         .build()?;
     println!("Credits: {}", client.get_account().await?.credits);
 

@@ -1,4 +1,5 @@
-//! Customize the HTTP client with your own reqwest client, with redirects off.
+//! Customize the HTTP client with your own `reqwest::ClientBuilder`, such as for TLS, proxy or
+//! connection-pool settings. The SDK disables redirects and applies its per-request timeouts.
 //!
 //! Run it with `ALSOASKED_API_KEY` set to a sandbox key: `cargo run --example custom_transport`.
 
@@ -8,10 +9,7 @@ use alsoasked::Client;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("ALSOASKED_API_KEY")?;
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let mut builder = Client::builder(&api_key).http_client(http);
+    let mut builder = Client::builder(&api_key).http_client(reqwest::Client::builder());
     if let Ok(base_url) = std::env::var("ALSOASKED_BASE_URL")
         && !base_url.is_empty()
     {

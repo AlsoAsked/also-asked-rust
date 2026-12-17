@@ -1,4 +1,4 @@
-"""The packaging test (plan sections 2.17 and 4.1).
+"""The packaging test.
 
 Package the crate, check its contents, unpack the .crate into a clean Cargo project on the MSRV, and
 run the quickstart example against the mock server. Nothing is uploaded.

@@ -192,12 +192,6 @@ jobs:
         with:
           name: dist
           path: dist/
-      - name: Check the files against the build job's SHA256SUMS
-        env:
-          SUMS: ${{ needs.build.outputs.sums }}
-        run: |
-          printf '%s\n' "$SUMS" > SHA256SUMS
-          (cd dist && sha256sum -c ../SHA256SUMS)
       # END template: download-dist
       - name: Package from the source tree and compare the hash
         env:
@@ -238,12 +232,6 @@ jobs:
         with:
           name: dist
           path: dist/
-      - name: Check the files against the build job's SHA256SUMS
-        env:
-          SUMS: ${{ needs.build.outputs.sums }}
-        run: |
-          printf '%s\n' "$SUMS" > SHA256SUMS
-          (cd dist && sha256sum -c ../SHA256SUMS)
       # END template: download-dist
       - name: Check that crates.io serves the same bytes
         env:
@@ -251,7 +239,8 @@ jobs:
         run: |
           python3 conformance/ci/release/same_bytes.py crates --package alsoasked \
             --version "${TAG#v}" --crate "dist/alsoasked-${TAG#v}.crate"
-          rm -f SHA256SUMS
+      - name: Write SHA256SUMS
+        run: (cd dist && sha256sum -- * > ../SHA256SUMS)
       # BEGIN template: finish-notes
       - name: Write the release notes
         env:

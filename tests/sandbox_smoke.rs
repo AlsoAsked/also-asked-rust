@@ -1,11 +1,9 @@
-//! The sandbox smoke suite (plan section 4.6): run by the push smoke job, the weekly health task and the
-//! release verify job. It reads the account and rate limit first, and never prints response bodies.
+//! The sandbox smoke suite: run by the push smoke job, the weekly health task and the release
+//! verify job. It reads the account and rate limit first, and never prints response bodies.
 //!
 //! Without `ALSOASKED_API_KEY` (or `ALSOASKED_SANDBOX_KEY`) it skips, unless `ALSOASKED_SMOKE_RELEASE=1`,
 //! which makes a missing key or a low threshold fail.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use alsoasked::{Client, Environment, ErrorKind};
@@ -15,22 +13,11 @@ const MIN_RATE_REMAINING: i64 = 40;
 const EXPECTED_ATTEMPTS: usize = 3;
 const TERMS: [&str; 2] = ["alsoasked sandbox smoke", "when to plant broad beans"];
 
-fn make_client(
-    api_key: &str,
-    requests: &Arc<AtomicUsize>,
-    max_retries: u32,
-    max_retry_wait: Duration,
-) -> Client {
-    let counter = Arc::clone(requests);
+fn make_client(api_key: &str, max_retries: u32, max_retry_wait: Duration) -> Client {
     let built = Client::builder(api_key)
         .environment(Environment::SANDBOX)
         .max_retries(max_retries)
         .max_retry_wait(max_retry_wait)
-        .logger(move |message| {
-            if message.contains("alsoasked: request ") {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }
-        })
         .build();
     match built {
         Ok(client) => client,
@@ -57,8 +44,7 @@ async fn sandbox_smoke_suite() {
         return;
     };
     let release = std::env::var("ALSOASKED_SMOKE_RELEASE").as_deref() == Ok("1");
-    let requests = Arc::new(AtomicUsize::new(0));
-    let client = make_client(&api_key, &requests, 2, Duration::from_secs(60));
+    let client = make_client(&api_key, 2, Duration::from_secs(60));
     let account = client.get_account().await.expect("get_account");
     let remaining = account
         .meta
@@ -85,7 +71,6 @@ async fn sandbox_smoke_suite() {
         .await
         .expect("timeout search");
 
-    requests.store(0, Ordering::Relaxed);
     let mut key = client.new_idempotency_key();
     let error = client
         .start_search(["[server_error]"])
@@ -95,12 +80,11 @@ async fn sandbox_smoke_suite() {
     assert_eq!(error.kind(), ErrorKind::Server);
     assert_eq!(error.idempotency_key(), Some(&key));
     assert_eq!(
-        requests.load(Ordering::Relaxed),
-        EXPECTED_ATTEMPTS,
+        error.attempts(),
+        Some(u32::try_from(EXPECTED_ATTEMPTS).unwrap_or(u32::MAX)),
         "[server_error] request count"
     );
 
-    requests.store(0, Ordering::Relaxed);
     key = client.new_idempotency_key();
     let error = client
         .start_search(["[unexpected_error]"])
@@ -110,12 +94,11 @@ async fn sandbox_smoke_suite() {
     assert_eq!(error.kind(), ErrorKind::SearchOutcomeUnknown);
     assert_eq!(error.idempotency_key(), Some(&key));
     assert_eq!(
-        requests.load(Ordering::Relaxed),
-        EXPECTED_ATTEMPTS,
+        error.attempts(),
+        Some(u32::try_from(EXPECTED_ATTEMPTS).unwrap_or(u32::MAX)),
         "[unexpected_error] request count"
     );
 
-    requests.store(0, Ordering::Relaxed);
     let rate_limit_started = std::time::Instant::now();
     let error = client
         .start_search(["[rate_limit]"])
@@ -123,8 +106,8 @@ async fn sandbox_smoke_suite() {
         .expect_err("rate limit");
     assert_eq!(error.kind(), ErrorKind::RateLimit);
     assert_eq!(
-        requests.load(Ordering::Relaxed),
-        EXPECTED_ATTEMPTS,
+        error.attempts(),
+        Some(u32::try_from(EXPECTED_ATTEMPTS).unwrap_or(u32::MAX)),
         "[rate_limit] request count"
     );
     assert!(
@@ -133,18 +116,13 @@ async fn sandbox_smoke_suite() {
     );
 
     for (retries, wait) in [(0, Duration::from_secs(60)), (2, Duration::ZERO)] {
-        let single_requests = Arc::new(AtomicUsize::new(0));
-        let single = make_client(&api_key, &single_requests, retries, wait);
+        let single = make_client(&api_key, retries, wait);
         let error = single
             .start_search(["[rate_limit]"])
             .await
             .expect_err("single rate limit");
         assert_eq!(error.kind(), ErrorKind::RateLimit);
-        assert_eq!(
-            single_requests.load(Ordering::Relaxed),
-            1,
-            "[rate_limit] one attempt"
-        );
+        assert_eq!(error.attempts(), Some(1), "[rate_limit] one attempt");
     }
 
     let replay_key = client.new_idempotency_key();
@@ -164,7 +142,6 @@ async fn sandbox_smoke_suite() {
         "replay is marked replayed"
     );
 
-    requests.store(0, Ordering::Relaxed);
     let many: Vec<String> = (0..251)
         .map(|index| format!("smoke term {index}"))
         .collect();
@@ -174,11 +151,7 @@ async fn sandbox_smoke_suite() {
         .await
         .expect_err("insufficient credits");
     assert_eq!(error.kind(), ErrorKind::InsufficientCredits);
-    assert_eq!(
-        requests.load(Ordering::Relaxed),
-        1,
-        "402 case request count"
-    );
+    assert_eq!(error.attempts(), Some(1), "402 case request count");
 
     for term in ["[error]", "[no_results]", "[delay 1]"] {
         drop(

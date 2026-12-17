@@ -5,10 +5,8 @@ use core::time::Duration;
 /// The crate version in the `User-Agent`.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The per-attempt time limit of a synchronous `POST /search`.
-pub(crate) const REQUEST_TIMEOUT_SYNC_POST: Duration = Duration::from_secs(130);
-/// The per-attempt time limit of every other request.
-pub(crate) const REQUEST_TIMEOUT_OTHER: Duration = Duration::from_secs(30);
+/// The per-attempt time limit of every request, including the response body.
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(130);
 /// Retries of one request after no response, a 5xx or a 429.
 pub(crate) const MAX_RETRIES: u32 = 2;
 /// The longest 429 `Retry-After` the SDK sleeps before a retry.
@@ -27,8 +25,8 @@ pub(crate) const CONFLICT_MINIMUM_WAIT: Duration = Duration::from_secs(1);
 pub(crate) const CONFLICT_INTERVAL_CAP: Duration = Duration::from_secs(30);
 /// How long `start_search` keeps retrying a 409, from the call's start.
 pub(crate) const START_SEARCH_CONFLICT_BUDGET: Duration = Duration::from_secs(15);
-/// Time without receiving body bytes before a read fails with `ApiTimeout`.
-#[cfg(feature = "rustls")]
+/// Time without receiving body bytes after the response headers before a read fails with
+/// `ApiTimeout`.
 pub(crate) const BODY_INACTIVITY_LIMIT: Duration = Duration::from_secs(30);
 /// How long the server holds a synchronous `POST /search`.
 pub(crate) const SERVER_SYNCHRONOUS_WAIT: Duration = Duration::from_secs(90);
@@ -45,9 +43,9 @@ pub(crate) const POLL_GAPS: [Duration; 4] = [
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// The length bound of an error's `body_excerpt`, in code points.
 pub(crate) const BODY_EXCERPT_LENGTH: usize = 500;
-/// The default body cap of the webhook stream and request forms.
+/// The default body cap of the webhook stream and request forms (32 MiB).
 #[cfg(test)]
-pub(crate) const WEBHOOK_MAX_BODY_BYTES: u64 = 1_073_741_824;
+pub(crate) const WEBHOOK_MAX_BODY_BYTES: u64 = 33_554_432;
 /// The webhook timestamp tolerance, inclusive and symmetric.
 #[cfg(feature = "webhooks")]
 pub(crate) const WEBHOOK_TOLERANCE: Duration = Duration::from_secs(300);

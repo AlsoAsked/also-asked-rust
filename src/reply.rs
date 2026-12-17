@@ -99,9 +99,7 @@ impl Reply {
     pub(crate) fn retry_after(&self, now: Timestamp) -> Option<Duration> {
         let value = self.header("Retry-After")?;
         let clamped = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-            parse_digit_i64(value)
-                .unwrap_or(i64::MAX)
-                .min(MAX_RETRY_AFTER_SECONDS)
+            value.parse::<i64>().ok()?.clamp(0, MAX_RETRY_AFTER_SECONDS)
         } else {
             let retry_at = parse_http_date(value)?;
             let date = self

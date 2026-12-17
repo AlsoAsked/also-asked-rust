@@ -1,4 +1,4 @@
-//! The logger option, per-call client overrides and an injected reqwest client.
+//! Per-call client overrides, an injected reqwest client builder and tracing diagnostics.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -119,67 +119,40 @@ fn rate_limit_response() -> ResponseSpec {
     )
 }
 
-fn injected_client() -> reqwest::Client {
+fn injected_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|error| panic!("reqwest client: {error}"))
 }
 
 fn client(base_url: &str) -> Client {
     Client::builder(API_KEY)
         .base_url(base_url)
-        .http_client(injected_client())
+        .http_client(injected_builder())
         .build()
         .unwrap_or_else(|error| panic!("client: {error}"))
 }
 
 #[tokio::test]
-async fn logger_reports_attempts_responses_and_retries_without_the_api_key() {
-    let (base_url, _state) = serve(vec![server_error_response(), account_response()]);
-    let entries = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&entries);
-    let logged = Client::builder(API_KEY)
+async fn injected_builder_has_redirects_disabled_by_the_sdk() {
+    let redirect = ResponseSpec::new(
+        302,
+        &[
+            ("Location", "/v1.1/account"),
+            ("Content-Type", "text/plain"),
+        ],
+        b"",
+    );
+    let (base_url, state) = serve(vec![redirect]);
+    let client = Client::builder(API_KEY)
         .base_url(&base_url)
-        .http_client(injected_client())
-        .max_retries(1)
-        .logger(move |message| {
-            if let Ok(mut entries) = sink.lock() {
-                entries.push(message.to_owned());
-            }
-        })
+        .http_client(reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(5)))
         .build()
         .unwrap_or_else(|error| panic!("client: {error}"));
-    let account = logged
-        .get_account()
-        .await
-        .unwrap_or_else(|error| panic!("account: {error}"));
-    assert_eq!(account.credits, 110);
-    let entries = entries
-        .lock()
-        .map(|entries| entries.clone())
-        .unwrap_or_default();
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.contains("request GET /account (attempt 1"))
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.contains("response GET /account -> 500"))
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.contains("retrying GET /account after 500"))
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.contains("response GET /account -> 200"))
-    );
-    assert!(entries.iter().all(|entry| !entry.contains(API_KEY)));
+    let Err(error) = client.get_account().await else {
+        panic!("the redirect should not be followed")
+    };
+    assert_eq!(error.kind(), ErrorKind::UnexpectedResponse);
+    assert_eq!(error.status_code().map(|status| status.as_u16()), Some(302));
+    assert_eq!(state.calls.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -213,7 +186,7 @@ async fn request_timeout_override_limits_the_attempt() {
     ]);
     let base = Client::builder(API_KEY)
         .base_url(&base_url)
-        .http_client(injected_client())
+        .http_client(injected_builder())
         .max_retries(0)
         .build()
         .unwrap_or_else(|error| panic!("client: {error}"));
@@ -256,4 +229,152 @@ async fn zero_request_timeout_is_an_invalid_argument_before_sending() {
         panic!("base client: {error}");
     }
     assert_eq!(state.calls.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(feature = "tracing")]
+mod tracing_tests {
+    use super::*;
+    use std::fmt;
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
+    struct CaptureSubscriber(Arc<Mutex<Vec<String>>>);
+
+    impl Subscriber for CaptureSubscriber {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "alsoasked"
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            let mut visitor = MessageVisitor::default();
+            event.record(&mut visitor);
+            if let Ok(mut entries) = self.0.lock() {
+                entries.extend(visitor.messages);
+            }
+        }
+
+        fn enter(&self, _: &Id) {}
+
+        fn exit(&self, _: &Id) {}
+    }
+
+    #[derive(Default)]
+    struct MessageVisitor {
+        messages: Vec<String>,
+    }
+
+    impl Visit for MessageVisitor {
+        fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+            if field.name() == "message" {
+                self.messages.push(format!("{value:?}"));
+            }
+        }
+
+        fn record_str(&mut self, field: &Field, value: &str) {
+            if field.name() == "message" {
+                self.messages.push(value.to_owned());
+            }
+        }
+    }
+
+    struct PanicSubscriber;
+
+    impl Subscriber for PanicSubscriber {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "alsoasked"
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            panic!("subscriber panic")
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {
+            panic!("subscriber panic")
+        }
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {
+            panic!("subscriber panic")
+        }
+
+        fn event(&self, _: &Event<'_>) {
+            panic!("subscriber panic")
+        }
+
+        fn enter(&self, _: &Id) {
+            panic!("subscriber panic")
+        }
+
+        fn exit(&self, _: &Id) {
+            panic!("subscriber panic")
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn tracing_reports_attempts_responses_and_retries_without_the_api_key() {
+        let (base_url, _state) = serve(vec![server_error_response(), account_response()]);
+        let entries = Arc::new(Mutex::new(Vec::new()));
+        let _guard = tracing::subscriber::set_default(CaptureSubscriber(Arc::clone(&entries)));
+        let logged = Client::builder(API_KEY)
+            .base_url(&base_url)
+            .http_client(injected_builder())
+            .max_retries(1)
+            .build()
+            .unwrap_or_else(|error| panic!("client: {error}"));
+        let account = logged
+            .get_account()
+            .await
+            .unwrap_or_else(|error| panic!("account: {error}"));
+        assert_eq!(account.credits, 110);
+        let entries = entries
+            .lock()
+            .map(|entries| entries.clone())
+            .unwrap_or_default();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.contains("request GET /account (attempt 1"))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.contains("response GET /account -> 500"))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.contains("retrying GET /account after 500"))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.contains("response GET /account -> 200"))
+        );
+        assert!(entries.iter().all(|entry| !entry.contains(API_KEY)));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panicking_tracing_subscriber_does_not_escape_the_sdk() {
+        let (base_url, _state) = serve(vec![account_response()]);
+        let _guard = tracing::subscriber::set_default(PanicSubscriber);
+        let client = Client::builder(API_KEY)
+            .base_url(&base_url)
+            .http_client(injected_builder())
+            .max_retries(0)
+            .build()
+            .unwrap_or_else(|error| panic!("client: {error}"));
+        let account = client
+            .get_account()
+            .await
+            .unwrap_or_else(|error| panic!("account: {error}"));
+        assert_eq!(account.credits, 110);
+    }
 }

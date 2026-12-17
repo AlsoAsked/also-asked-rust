@@ -16,9 +16,21 @@ pub(crate) struct RequestIdentity {
     pub last_attempt_at: Option<Timestamp>,
 }
 
-/// The safe-resend call, in this SDK's spelling.
-pub(crate) fn perform_search_with_key(key: &str) -> String {
-    format!("perform_search(terms).idempotency_key(\"{key}\".parse()?)")
+/// The safe-resend call, in this SDK's spelling, for the call that sent the POST.
+pub(crate) fn safe_resend_call(key: &str, start_search: bool) -> String {
+    let method = if start_search {
+        "resend_start"
+    } else {
+        "resend"
+    };
+    let operation = if start_search {
+        "start_search"
+    } else {
+        "perform_search"
+    };
+    format!(
+        "client.{method}(inputs, key) to repeat {operation}, with error.search_inputs() and error.idempotency_key() (key \"{key}\")"
+    )
 }
 
 /// The call that keeps waiting, in this SDK's spelling.
@@ -84,6 +96,7 @@ pub(crate) fn outcome_unknown_message(
     first_sent_at: Timestamp,
     conflict: bool,
     attempts: u32,
+    start_search: bool,
     identity: &RequestIdentity,
 ) -> String {
     let retry_before = message_time(retry_before(first_sent_at));
@@ -106,7 +119,7 @@ pub(crate) fn outcome_unknown_message(
     };
     format!(
         "{lead}{detail} {ask} {} again before {retry_before}, with the same terms in the same order and the same options.{}",
-        perform_search_with_key(key),
+        safe_resend_call(key, start_search),
         request_suffix(identity)
     )
 }
@@ -194,6 +207,7 @@ pub(crate) fn decode_failure_message(
     status: u16,
     identity: &RequestIdentity,
     resend_key: Option<&str>,
+    start_search: bool,
     encoding: Option<&str>,
     search_id: Option<&str>,
 ) -> String {
@@ -206,7 +220,7 @@ pub(crate) fn decode_failure_message(
     match resend_key {
         Some(key) => format!(
             "POST /search returned {status} with {body}, after an attempt whose outcome was unknown. The search may have been created and charged. To get it without paying twice, call {} again within 24 hours of the first attempt, with the same terms in the same order and the same options.{}",
-            perform_search_with_key(key),
+            safe_resend_call(key, start_search),
             request_suffix(identity)
         ),
         None => format!(

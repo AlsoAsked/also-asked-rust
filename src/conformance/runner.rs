@@ -19,7 +19,7 @@ use crate::conformance::state::{StepOutcome, StepSuccess};
 use crate::conformance::vectors::timestamp_from_seconds;
 use crate::seams::{Seams, VirtualTime};
 use crate::time::parse_rfc3339;
-use crate::transport::{ReqwestTransport, Transport, socket_block_on};
+use crate::transport::{ReqwestTransport, Transport};
 use crate::{Client, Coordinates, Environment, Error, IdempotencyKey, Language, Region};
 use jiff::Timestamp;
 
@@ -284,6 +284,7 @@ impl Runtime {
             key: Arc::new(move || key_seam_for_seams.next()),
             body_inactivity_limit: body_limit,
             virtual_time,
+            log: None,
         };
         Self {
             origin,
@@ -298,9 +299,14 @@ impl Runtime {
     }
 
     fn instant_at(&self, elapsed: Duration) -> tokio::time::Instant {
+        let now = tokio::time::Instant::now();
         self.origin
             .checked_add(elapsed)
-            .unwrap_or_else(tokio::time::Instant::now)
+            .or_else(|| {
+                self.origin
+                    .checked_add(Duration::from_secs(100 * 365 * 24 * 60 * 60))
+            })
+            .unwrap_or(now)
     }
 }
 
@@ -385,50 +391,113 @@ fn call_duration(value: &Value, name: &str) -> Result<Duration, Error> {
 
 fn deadline_from(value: &Value, seams: &Seams) -> Result<Instant, Error> {
     let duration = call_duration(value, "deadline")?;
-    let instant = Instant::now()
+    let now = Instant::now();
+    let instant = now
         .checked_add(duration)
-        .unwrap_or_else(Instant::now);
+        .or_else(|| now.checked_add(Duration::from_secs(100 * 365 * 24 * 60 * 60)))
+        .unwrap_or(now);
     if let Some(time) = &seams.virtual_time {
         time.register_deadline(instant, duration);
     }
     Ok(instant)
 }
 
+fn logger_is_throwing(scenario: &Value) -> bool {
+    scenario
+        .get("client")
+        .and_then(|client| client.get("seams"))
+        .and_then(|seams| seams.get("logger"))
+        .and_then(Value::as_str)
+        == Some("throwing")
+}
+
+#[expect(
+    clippy::panic,
+    reason = "the conformance throwing-logger scenario installs a logger that panics"
+)]
+fn throwing_logger(_message: &str) {
+    panic!("the conformance throwing logger panicked");
+}
+
+#[cfg(feature = "tracing")]
+struct ThrowingSubscriber;
+
+#[cfg(feature = "tracing")]
+impl tracing::Subscriber for ThrowingSubscriber {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "alsoasked"
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "the conformance throwing-logger scenario installs a subscriber that panics"
+    )]
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        panic!("the conformance throwing subscriber panicked");
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "the conformance throwing-logger scenario installs a subscriber that panics"
+    )]
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {
+        panic!("the conformance throwing subscriber panicked");
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "the conformance throwing-logger scenario installs a subscriber that panics"
+    )]
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {
+        panic!("the conformance throwing subscriber panicked");
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "the conformance throwing-logger scenario installs a subscriber that panics"
+    )]
+    fn event(&self, _: &tracing::Event<'_>) {
+        panic!("the conformance throwing subscriber panicked");
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "the conformance throwing-logger scenario installs a subscriber that panics"
+    )]
+    fn enter(&self, _: &tracing::span::Id) {
+        panic!("the conformance throwing subscriber panicked");
+    }
+
+    #[expect(
+        clippy::panic,
+        reason = "the conformance throwing-logger scenario installs a subscriber that panics"
+    )]
+    fn exit(&self, _: &tracing::span::Id) {
+        panic!("the conformance throwing subscriber panicked");
+    }
+}
+
 type ScriptHandle = Option<Arc<Mutex<ScriptState>>>;
 
-fn build_reqwest_client_result(
+fn build_reqwest_builder_result(
     kind: &str,
-    body_limit: Duration,
     proxy: Option<&str>,
-) -> Result<reqwest::Client, String> {
+) -> Result<reqwest::ClientBuilder, String> {
     let mut builder = reqwest::Client::builder();
-    match kind {
-        "sdk" => {
-            builder = builder
-                .redirect(reqwest::redirect::Policy::none())
-                .read_timeout(body_limit);
-        }
-        "readme-form" => {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
-        }
-        "marker-header" => {
-            let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(
-                reqwest::header::HeaderName::from_static("x-injected-client"),
-                reqwest::header::HeaderValue::from_static("1"),
-            );
-            builder = builder.default_headers(headers);
-        }
-        _ => {}
+    if kind == "marker-header" {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::HeaderName::from_static("x-injected-client"),
+            reqwest::header::HeaderValue::from_static("1"),
+        );
+        builder = builder.default_headers(headers);
     }
     if let Some(proxy_url) = proxy {
         let proxy = reqwest::Proxy::all(proxy_url)
             .map_err(|error| format!("Could not configure the proxy: {error}"))?;
         builder = builder.proxy(proxy);
     }
-    builder
-        .build()
-        .map_err(|error| format!("Could not create the HTTP client: {error}"))
+    Ok(builder)
 }
 
 /// Builds the client a scenario describes, with the pass's transport and seams.
@@ -491,6 +560,9 @@ fn build_client(
         && amount >= 0.0
     {
         seams.body_inactivity_limit = Duration::from_secs_f64(amount);
+    }
+    if logger_is_throwing(scenario) {
+        seams.log = Some(Arc::new(throwing_logger));
     }
     let resolved_base_option = options
         .get("baseUrl")
@@ -585,27 +657,20 @@ fn build_client(
         builder = builder.with_transport(transport);
     } else if wire_only {
         if let Some(proxy_url) = proxy_url {
-            let transport =
-                ReqwestTransport::with_proxy(seams.body_inactivity_limit, Some(&proxy_url))?;
-            builder = builder.with_transport(Arc::new(transport));
-        } else if http_kind != "sdk" {
-            let client = build_reqwest_client_result(http_kind, seams.body_inactivity_limit, None)
+            let http_builder = build_reqwest_builder_result("sdk", Some(&proxy_url))
                 .map_err(Error::configuration)?;
-            builder = builder.http_client(client);
+            builder = builder.http_client(http_builder);
+        } else if http_kind != "sdk" {
+            let http_builder =
+                build_reqwest_builder_result(http_kind, None).map_err(Error::configuration)?;
+            builder = builder.http_client(http_builder);
         }
     } else {
-        let kind = http_kind.to_owned();
-        let proxy_owned = proxy_url.clone();
-        let client = socket_block_on(async move {
-            build_reqwest_client_result(&kind, seams.body_inactivity_limit, proxy_owned.as_deref())
-        })
-        .map_err(Error::configuration)?;
-        if http_kind == "sdk" {
-            builder = builder.with_transport(Arc::new(ReqwestTransport::blocking(client)));
-        } else {
-            builder = builder.http_client(client.clone());
-            builder = builder.with_transport(Arc::new(ReqwestTransport::blocking(client)));
-        }
+        let http_builder = build_reqwest_builder_result(http_kind, proxy_url.as_deref())
+            .map_err(Error::configuration)?;
+        let transport =
+            ReqwestTransport::blocking_from_builder(http_builder, seams.body_inactivity_limit)?;
+        builder = builder.with_transport(Arc::new(transport));
     }
     let client = builder.build()?;
     Ok((client, script_state))
@@ -823,7 +888,45 @@ async fn call_one(
     outcomes: &Arc<Mutex<HashMap<String, StepOutcome>>>,
 ) -> Result<StepSuccess, CallFailure> {
     let resolved = resolve_arg(&args, outcomes).map_err(CallFailure::Binding)?;
-    let argument_map = resolved.as_object().cloned().unwrap_or_default();
+    let mut argument_map = resolved.as_object().cloned().unwrap_or_default();
+    let mut call_client = Client::clone(client);
+    if matches!(
+        call,
+        "op.performSearch"
+            | "op.startSearch"
+            | "op.getAccount"
+            | "op.listSearches"
+            | "op.getSearch"
+            | "op.deleteSearch"
+            | "helper.waitForSearch"
+            | "helper.iterateSearches"
+    ) {
+        if let Some(timeout) = argument_map.remove("requestTimeout") {
+            call_client =
+                call_client.with_request_timeout(call_duration(&timeout, "request_timeout")?);
+        }
+        if let Some(retries) = argument_map.remove("maxRetries") {
+            let Some(value) = retries.as_i64() else {
+                return Err(Error::invalid_argument(
+                    "max_retries",
+                    "max_retries must be a non-negative integer.",
+                )
+                .into());
+            };
+            let Ok(value) = u32::try_from(value) else {
+                return Err(Error::invalid_argument(
+                    "max_retries",
+                    "max_retries must be a non-negative integer.",
+                )
+                .into());
+            };
+            call_client = call_client.with_max_retries(value);
+        }
+        if let Some(wait) = argument_map.remove("maxRetryWait") {
+            call_client = call_client.with_max_retry_wait(call_duration(&wait, "max_retry_wait")?);
+        }
+    }
+    let client = &call_client;
     match call {
         "op.performSearch" => {
             ensure_allowed(
@@ -1104,6 +1207,9 @@ fn empty_scenario_observation(pass: Pass) -> Map<String, Value> {
     let mut observation = Map::new();
     observation.insert("kind".to_owned(), Value::String("scenario".to_owned()));
     observation.insert("pass".to_owned(), Value::String(pass.name().to_owned()));
+    if pass == Pass::InProcess {
+        observation.insert("requests".to_owned(), Value::Array(Vec::new()));
+    }
     observation
 }
 
@@ -1214,6 +1320,9 @@ fn run_paused_play(
     wire_only: bool,
 ) -> PlayedScenario {
     let outcome = std::thread::spawn(move || {
+        #[cfg(feature = "tracing")]
+        let _logger = logger_is_throwing(&scenario)
+            .then(|| tracing::subscriber::set_default(ThrowingSubscriber));
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .start_paused(true)
@@ -1407,33 +1516,18 @@ fn seconds_number(duration: Duration) -> Value {
     normalise::number(duration.as_secs_f64())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the defaults dump lists every contract default in one map"
-)]
 fn defaults_dump(client: &Client) -> Value {
     let config: &Config = &client.inner.config;
     let mut object = Map::new();
-    let mut timeouts = Map::new();
-    timeouts.insert(
-        "synchronousPerformSearchPost".to_owned(),
+    object.insert(
+        "requestTimeout".to_owned(),
         normalise::number(
             config
                 .request_timeout
-                .unwrap_or(crate::defaults::REQUEST_TIMEOUT_SYNC_POST)
+                .unwrap_or(crate::defaults::REQUEST_TIMEOUT)
                 .as_secs_f64(),
         ),
     );
-    timeouts.insert(
-        "other".to_owned(),
-        normalise::number(
-            config
-                .request_timeout
-                .unwrap_or(crate::defaults::REQUEST_TIMEOUT_OTHER)
-                .as_secs_f64(),
-        ),
-    );
-    object.insert("requestTimeout".to_owned(), Value::Object(timeouts));
     object.insert("maxRetries".to_owned(), Value::from(config.max_retries));
     object.insert(
         "maxRetryWait".to_owned(),

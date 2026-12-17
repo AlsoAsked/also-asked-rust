@@ -67,6 +67,7 @@ pub(crate) async fn perform_search(
         inputs.clone(),
         first_sent_at,
         inputs.terms.len() > 1,
+        false,
     )));
     let spec = Request::search_post(
         &inner.config,
@@ -114,6 +115,7 @@ pub(crate) async fn start_search(
         key.clone(),
         inputs.clone(),
         first_sent_at,
+        true,
         true,
     )));
     let conflict_bound = Bound::new(START_SEARCH_CONFLICT_BUDGET);

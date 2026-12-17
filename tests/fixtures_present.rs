@@ -1,4 +1,4 @@
-//! The conformance submodule must hold every scenario the manifest lists (plan section 2.15).
+//! The conformance submodule must hold every scenario the manifest lists.
 
 use std::path::PathBuf;
 

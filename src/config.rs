@@ -1,15 +1,11 @@
 //! Validated client configuration: the API key, environment, base URL and options.
 
 use core::time::Duration;
-use std::sync::Arc;
 
 use url::{Host, Url};
 
 use crate::defaults::{LIVE_BASE_URL, MAX_RETRIES, MAX_RETRY_WAIT, SANDBOX_BASE_URL, VERSION};
 use crate::{Environment, Error};
-
-/// The client's optional logging callback.
-pub(crate) type Logger = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The validated, immutable configuration of a client.
 #[derive(Clone)]
@@ -21,7 +17,6 @@ pub(crate) struct Config {
     pub max_retries: u32,
     pub max_retry_wait: Duration,
     pub user_agent: String,
-    pub logger: Option<Logger>,
 }
 
 /// The user-agent value: `also-asked-rust/<version> (<runtime>/<version>)`, plus any suffix.
@@ -182,7 +177,6 @@ pub(crate) struct ConfigOptions<'a> {
     pub max_retries: Option<u32>,
     pub max_retry_wait: Option<Duration>,
     pub user_agent_suffix: Option<&'a str>,
-    pub logger: Option<Logger>,
 }
 
 pub(crate) fn make_config(options: ConfigOptions<'_>) -> Result<Config, Error> {
@@ -194,7 +188,6 @@ pub(crate) fn make_config(options: ConfigOptions<'_>) -> Result<Config, Error> {
         max_retries,
         max_retry_wait,
         user_agent_suffix,
-        logger,
     } = options;
     validate_api_key(api_key)?;
     if request_timeout.is_some_and(|timeout| timeout.is_zero()) {
@@ -224,6 +217,5 @@ pub(crate) fn make_config(options: ConfigOptions<'_>) -> Result<Config, Error> {
         max_retries: max_retries.unwrap_or(MAX_RETRIES),
         max_retry_wait: max_retry_wait.unwrap_or(MAX_RETRY_WAIT),
         user_agent: user_agent(user_agent_suffix),
-        logger,
     })
 }

@@ -1,5 +1,5 @@
 # Framework examples: a separate, unpublished crate with its own Cargo.lock, so framework dependencies never enter the
-# SDK's manifest, lockfile, cargo-deny run or MSRV job (plan section 2.17).
+# SDK's manifest, lockfile, cargo-deny run or MSRV job.
 [package]
 name = "alsoasked-examples"
 version = "0.0.0"

@@ -9,9 +9,9 @@ mod state;
 mod vectors;
 
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{Map, Value};
 
@@ -167,42 +167,103 @@ fn write_json(path: &Path, document: &Value) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn python_output(arguments: &[OsString]) -> Result<Output, String> {
-    let mut last_error = None;
-    for program in ["python3", "python"] {
-        match Command::new(program).args(arguments).output() {
-            Ok(output) => return Ok(output),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => last_error = Some(error),
-            Err(error) => return Err(format!("{program}: {error}")),
-        }
-    }
-    Err(last_error.map_or_else(
-        || "python3 or python is needed for the central checker".to_owned(),
-        |error| format!("python3 or python is needed for the central checker: {error}"),
-    ))
+/// A running central checker in its JSON-lines `--serve` mode.
+struct Checker {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
 }
 
-fn run_checker(observations: &Path, output: &Path) -> Result<Value, String> {
-    let script = conformance().join("tools/check_observations.py");
-    drop(std::fs::remove_file(output));
-    let arguments = vec![
-        script.into_os_string(),
-        observations.as_os_str().to_os_string(),
-        OsString::from("--language"),
-        OsString::from("rust"),
-        OsString::from("--output"),
-        output.as_os_str().to_os_string(),
-    ];
-    let result = python_output(&arguments)?;
-    if !matches!(result.status.code(), Some(0 | 1)) || !output.is_file() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        return Err(format!(
-            "check_observations.py failed (status {:?}):\n{stderr}{stdout}",
-            result.status.code()
-        ));
+impl Checker {
+    fn start() -> Result<Self, String> {
+        let script = conformance().join("tools/check_observations.py");
+        let mut last_error = None;
+        for program in ["python3", "python"] {
+            match Command::new(program)
+                .arg(&script)
+                .arg("--serve")
+                .arg("--language")
+                .arg("rust")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+            {
+                Ok(mut child) => {
+                    let Some(input) = child.stdin.take() else {
+                        return Err("the checker's standard input was not piped".to_owned());
+                    };
+                    let Some(output) = child.stdout.take() else {
+                        return Err("the checker's standard output was not piped".to_owned());
+                    };
+                    return Ok(Self {
+                        child,
+                        input: Some(input),
+                        output: BufReader::new(output),
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    last_error = Some(error);
+                }
+                Err(error) => return Err(format!("{program}: {error}")),
+            }
+        }
+        Err(last_error.map_or_else(
+            || "python3 or python is needed for the central checker".to_owned(),
+            |error| format!("python3 or python is needed for the central checker: {error}"),
+        ))
     }
-    read_json(output)
+
+    fn request(&mut self, request: &Value) -> Result<Value, String> {
+        let line = serde_json::to_string(request).map_err(|error| error.to_string())?;
+        let Some(input) = self.input.as_mut() else {
+            return Err("the checker is closed".to_owned());
+        };
+        writeln!(input, "{line}").map_err(|error| error.to_string())?;
+        input.flush().map_err(|error| error.to_string())?;
+        let mut response = String::new();
+        self.output
+            .read_line(&mut response)
+            .map_err(|error| error.to_string())?;
+        if response.is_empty() {
+            return Err("the checker exited before answering".to_owned());
+        }
+        let answer: Value = serde_json::from_str(response.trim_end())
+            .map_err(|error| format!("the checker answered with invalid JSON: {error}"))?;
+        if let Some(error) = answer.get("error").and_then(Value::as_str) {
+            return Err(format!("the checker failed: {error}"));
+        }
+        Ok(answer)
+    }
+
+    fn document(&mut self, document: &Value) -> Result<Value, String> {
+        self.request(&serde_json::json!({"op": "document", "document": document}))
+    }
+
+    fn vectors(&mut self) -> Result<Vec<String>, String> {
+        let answer = self.request(&serde_json::json!({"op": "vectors"}))?;
+        let Some(items) = answer.as_array() else {
+            return Err(format!("unexpected checker vectors answer: {answer}"));
+        };
+        let mut problems = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(problem) = item.as_str() else {
+                return Err(format!("unexpected checker vector problem: {item}"));
+            };
+            problems.push(problem.to_owned());
+        }
+        Ok(problems)
+    }
+}
+
+impl Drop for Checker {
+    fn drop(&mut self) {
+        if let Some(mut input) = self.input.take() {
+            drop(writeln!(input, "{{\"op\":\"quit\"}}"));
+            drop(input.flush());
+        }
+        drop(self.child.kill());
+        drop(self.child.wait());
+    }
 }
 
 fn merge_result(existing: &mut Map<String, Value>, incoming: &Map<String, Value>) {
@@ -352,7 +413,6 @@ async fn conformance_scenarios_and_vectors() {
     let mut in_process_observations: Map<String, Value> = Map::new();
     let mut socket_observations: Map<String, Value> = Map::new();
     let mut skipped_results: Vec<(String, String)> = Vec::new();
-    let mut left_out: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut problems: Vec<String> = Vec::new();
     for entry in manifest_scenarios() {
         if !includes_rust(&entry) {
@@ -380,26 +440,15 @@ async fn conformance_scenarios_and_vectors() {
                 in_process_observations.insert(key.clone(), observation);
             }
             if run_socket && !in_process_only {
-                if id == "requests/secrets-redaction" && case_name.as_deref() == Some("injected") {
-                    left_out.insert(
-                        key,
-                        HashMap::from([(
-                            "socket".to_owned(),
-                            "reqwest's default client follows redirects; the README's injected client turns them off"
-                                .to_owned(),
-                        )]),
-                    );
-                } else {
-                    let ScenarioObservation {
-                        observation,
-                        problems: harness_problems,
-                    } = observe_scenario(&id, case_name.as_deref(), Pass::Socket, server.as_ref())
-                        .await;
-                    for problem in harness_problems {
-                        problems.push(format!("{key}: {problem}"));
-                    }
-                    socket_observations.insert(key, observation);
+                let ScenarioObservation {
+                    observation,
+                    problems: harness_problems,
+                } = observe_scenario(&id, case_name.as_deref(), Pass::Socket, server.as_ref())
+                    .await;
+                for problem in harness_problems {
+                    problems.push(format!("{key}: {problem}"));
                 }
+                socket_observations.insert(key, observation);
             }
         }
     }
@@ -433,32 +482,22 @@ async fn conformance_scenarios_and_vectors() {
         object.insert("reason".to_owned(), Value::String(reason));
         results.insert(key, Value::Object(object));
     }
-    for (key, passes) in left_out {
-        let mut object = Map::new();
-        object.insert("status".to_owned(), Value::String("passed".to_owned()));
-        object.insert("pass".to_owned(), Value::Array(Vec::new()));
-        let mut not_applicable = Map::new();
-        for (pass, reason) in passes {
-            not_applicable.insert(pass, Value::String(reason));
-        }
-        object.insert("notApplicable".to_owned(), Value::Object(not_applicable));
-        results.insert(key, Value::Object(object));
-    }
+    let mut checker = Checker::start().unwrap_or_else(|error| panic!("{error}"));
     let in_process_document = identity.observation_document("in-process", in_process_observations);
     let in_process_observations_path = path.with_file_name("observations-in-process.json");
-    let in_process_results_path = path.with_file_name("results-in-process.json");
     write_json(&in_process_observations_path, &in_process_document)
         .unwrap_or_else(|error| panic!("{error}"));
-    let in_process_results = run_checker(&in_process_observations_path, &in_process_results_path)
+    let in_process_results = checker
+        .document(&in_process_document)
         .unwrap_or_else(|error| panic!("{error}"));
     merge_results(&mut results, &in_process_results);
     if run_socket {
         let socket_document = identity.observation_document("socket", socket_observations);
         let socket_observations_path = path.with_file_name("observations-socket.json");
-        let socket_results_path = path.with_file_name("results-socket.json");
         write_json(&socket_observations_path, &socket_document)
             .unwrap_or_else(|error| panic!("{error}"));
-        let socket_results = run_checker(&socket_observations_path, &socket_results_path)
+        let socket_results = checker
+            .document(&socket_document)
             .unwrap_or_else(|error| panic!("{error}"));
         merge_results(&mut results, &socket_results);
     }
@@ -528,16 +567,7 @@ async fn conformance_scenarios_and_vectors() {
 
 #[test]
 fn checker_vectors_match() {
-    let script = "import sys; sys.path.insert(0, sys.argv[1]); from tools import checker_vectors; problems = checker_vectors.check(); sys.stdout.write('\\n'.join(problems)); raise SystemExit(1 if problems else 0)";
-    let arguments = vec![
-        OsString::from("-c"),
-        OsString::from(script),
-        conformance().into_os_string(),
-    ];
-    let output = python_output(&arguments).unwrap_or_else(|error| panic!("{error}"));
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    let mut checker = Checker::start().unwrap_or_else(|error| panic!("{error}"));
+    let problems = checker.vectors().unwrap_or_else(|error| panic!("{error}"));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

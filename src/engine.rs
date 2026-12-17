@@ -11,9 +11,7 @@ use http::{HeaderValue, Request as HttpRequest};
 use serde_json::{Map, Value};
 
 use crate::Error;
-use crate::defaults::{
-    ASYNC_FIRST_MARGIN, REQUEST_TIMEOUT_OTHER, REQUEST_TIMEOUT_SYNC_POST, SERVER_SYNCHRONOUS_WAIT,
-};
+use crate::defaults::{ASYNC_FIRST_MARGIN, REQUEST_TIMEOUT, SERVER_SYNCHRONOUS_WAIT};
 use crate::exchange::{Exchange, LastSent, Outcome, Request, Sent, lock_state};
 use crate::failures::FailureBuilder;
 use crate::retry::{
@@ -51,10 +49,7 @@ impl crate::client::Inner {
         if !search.perform_search_post || exchange.spec.method != http::Method::POST {
             return false;
         }
-        let candidate_timeout = self
-            .config
-            .request_timeout
-            .unwrap_or(REQUEST_TIMEOUT_SYNC_POST);
+        let candidate_timeout = self.config.request_timeout.unwrap_or(REQUEST_TIMEOUT);
         let threshold = SERVER_SYNCHRONOUS_WAIT.saturating_add(ASYNC_FIRST_MARGIN);
         if candidate_timeout < threshold {
             return true;
@@ -77,18 +72,8 @@ impl crate::client::Inner {
         deadline_remaining.is_some_and(|remaining| remaining < threshold)
     }
 
-    fn attempt_timeout(&self, exchange: &Exchange, async_flag: bool) -> Duration {
-        if let Some(timeout) = self.config.request_timeout {
-            return timeout;
-        }
-        let is_search_post = exchange.spec.method == http::Method::POST
-            && exchange.spec.search.is_some()
-            && !exchange.is_poll();
-        if is_search_post && !async_flag {
-            REQUEST_TIMEOUT_SYNC_POST
-        } else {
-            REQUEST_TIMEOUT_OTHER
-        }
+    fn attempt_timeout(&self) -> Duration {
+        self.config.request_timeout.unwrap_or(REQUEST_TIMEOUT)
     }
 
     fn search_body(exchange: &Exchange, async_flag: bool) -> Vec<u8> {
@@ -231,7 +216,7 @@ impl crate::client::Inner {
             self.raise_if_bounded(&exchange, bound_reply)?;
             exchange.attempt_number = exchange.attempt_number.saturating_add(1);
             let async_flag = self.async_flag(&exchange);
-            let base_timeout = self.attempt_timeout(&exchange, async_flag);
+            let base_timeout = self.attempt_timeout();
             let first_unbounded =
                 exchange.spec.first_attempt_unbounded && exchange.attempt_number == 1;
             let mut time_to_headers = base_timeout;

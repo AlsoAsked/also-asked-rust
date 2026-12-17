@@ -15,9 +15,12 @@ impl Bound {
     /// A bound starting now and lasting `duration`.
     pub(crate) fn new(duration: Duration) -> Self {
         let now = tokio::time::Instant::now();
-        Self {
-            end: now.checked_add(duration).unwrap_or(now),
-        }
+        // Saturate instead of expiring at once when `now + duration` overflows.
+        let end = now
+            .checked_add(duration)
+            .or_else(|| now.checked_add(Duration::from_secs(100 * 365 * 24 * 60 * 60)))
+            .unwrap_or(now);
+        Self { end }
     }
 
     /// The time left, never below zero.
@@ -176,5 +179,18 @@ pub(crate) fn bounded_delay(delay: Duration, bounds: &[Option<&Bound>]) -> (Dura
     match remaining {
         Some(left) if delay >= left => (left, true),
         _ => (delay, false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bound;
+    use core::time::Duration;
+
+    #[test]
+    fn max_duration_saturates_instead_of_expiring() {
+        let bound = Bound::new(Duration::MAX);
+        assert!(!bound.expired());
+        assert!(bound.remaining() > Duration::from_secs(365 * 24 * 60 * 60));
     }
 }

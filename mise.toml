@@ -20,7 +20,7 @@ tombi = "1.11.3"
 
 [env]
 # The stable toolchain is pinned in rust-toolchain.toml. The MSRV is Cargo.toml's rust-version. The nightly runs the
-# rustdoc JSON of the names check and, once it exists, the lowest-dependency leg (plan section 3); one date for both.
+# rustdoc JSON of the names check and the lowest-dependency leg; one date for both.
 RUST_MSRV = "1.88"
 RUST_NIGHTLY = "nightly-2026-11-28"
 
@@ -52,7 +52,7 @@ run = [
   "tombi format --check",
   "python3 conformance/tools/sync_shared.py --check .",
   "python3 conformance/ci/release/check_template.py .",
-  "python3 conformance/tools/readme_check.py README.md --language rust --pre-release",
+  "python3 conformance/tools/readme_check.py README.md --language rust",
   "python3 conformance/tools/snippets.py check --language rust --target README.md",
   "python3 tools/gen_locales.py --check",
   "cargo fmt --check",
@@ -104,7 +104,7 @@ shell = "bash -c"
 run = """
 set -euo pipefail
 mkdir -p .cache
-ALSOASKED_PASSES=in-process,socket cargo test --locked --lib conformance_scenarios_and_vectors
+ALSOASKED_PASSES=in-process,socket cargo test --locked --lib --features tracing conformance_scenarios_and_vectors
 version="$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')"
 contract="$(git -C conformance describe --tags --exact-match)"
 python3 conformance/tools/check_results.py .cache/results.json --language rust --skips conformance-skips.json --sdk-version "$version" --contract "$contract" --socket-pass

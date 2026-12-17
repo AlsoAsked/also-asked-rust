@@ -13,7 +13,6 @@ use std::sync::Mutex;
 
 use jiff::Timestamp;
 
-#[cfg(feature = "rustls")]
 use crate::defaults::BODY_INACTIVITY_LIMIT;
 use crate::idempotency::IdempotencyKey;
 
@@ -21,6 +20,9 @@ use crate::idempotency::IdempotencyKey;
 pub(crate) type RandomFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 /// The idempotency-key generation seam.
 pub(crate) type KeyFn = Arc<dyn Fn() -> IdempotencyKey + Send + Sync>;
+/// The conformance logging seam: called for every diagnostic message.
+#[cfg(test)]
+pub(crate) type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Conformance's virtual view of Tokio time: a fixed wall-clock start plus elapsed time, and the
 /// scenario's timer slack. Tests only; production uses the system wall clock and no overrun.
@@ -94,10 +96,11 @@ impl VirtualTime {
 pub(crate) struct Seams {
     pub random: RandomFn,
     pub key: KeyFn,
-    #[cfg(feature = "rustls")]
     pub body_inactivity_limit: Duration,
     #[cfg(test)]
     pub virtual_time: Option<VirtualTime>,
+    #[cfg(test)]
+    pub log: Option<LogFn>,
 }
 
 impl Seams {
@@ -106,10 +109,11 @@ impl Seams {
         Self {
             random: Arc::new(random_unit),
             key: Arc::new(IdempotencyKey::generate),
-            #[cfg(feature = "rustls")]
             body_inactivity_limit: BODY_INACTIVITY_LIMIT,
             #[cfg(test)]
             virtual_time: None,
+            #[cfg(test)]
+            log: None,
         }
     }
 

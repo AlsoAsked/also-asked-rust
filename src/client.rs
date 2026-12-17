@@ -3,7 +3,7 @@
 use core::{fmt, time::Duration};
 use std::sync::Arc;
 
-use crate::config::{Config, ConfigOptions, Logger, make_config};
+use crate::config::{Config, ConfigOptions, make_config};
 use crate::operations;
 use crate::pager::SearchPager;
 use crate::request::{
@@ -36,13 +36,32 @@ impl Inner {
         Ok(())
     }
 
-    /// Sends one diagnostics message to the client's logger, with the API key redacted.
+    /// Sends one diagnostics message to the tracing subscriber or the conformance test seam.
+    /// Panics from either are caught and dropped.
     pub(crate) fn log(&self, message: fmt::Arguments<'_>) {
-        let Some(logger) = &self.config.logger else {
-            return;
-        };
-        let text = crate::json::redact(&message.to_string(), &self.config.api_key);
-        logger(&text);
+        let api_key = &self.config.api_key;
+        let _ = api_key;
+        let _ = &message;
+        #[cfg(test)]
+        if let Some(log) = &self.seams.log {
+            let text = crate::json::redact(&message.to_string(), api_key);
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || {
+                    log(&text);
+                },
+            )));
+        }
+        #[cfg(feature = "tracing")]
+        {
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || {
+                    if tracing::enabled!(target: "alsoasked", tracing::Level::DEBUG) {
+                        let text = crate::json::redact(&message.to_string(), api_key);
+                        tracing::debug!(target: "alsoasked", "{text}");
+                    }
+                },
+            )));
+        }
     }
 }
 
@@ -144,8 +163,8 @@ impl Client {
             max_retries: None,
             max_retry_wait: None,
             transport: None,
+            http_client: None,
             user_agent_suffix: None,
-            logger: None,
             seams: None,
         }
     }
@@ -331,10 +350,10 @@ impl Client {
     ///
     /// The request generates its idempotency key when created. If the call fails with
     /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown), the search may
-    /// have been created and charged: to get it without paying twice, call `perform_search` again
-    /// with the same terms in the same order, the same inputs and `.idempotency_key(key)` with the
-    /// error's key, within 24 hours of the first attempt. Dropping the future neither stops nor
-    /// refunds the search.
+    /// have been created and charged: to get it without paying twice, call [`Client::resend`] with
+    /// the error's [`search_inputs`](Error::search_inputs) and
+    /// [`idempotency_key`](Error::idempotency_key) within 24 hours of the first attempt. Dropping
+    /// the future neither stops nor refunds the search.
     ///
     /// Once the search exists, any error from a failed poll has [`Error::is_retryable`] false, and
     /// its message tells you to call [`Client::wait_for_search`] with [`Error::search_id`] and not
@@ -387,6 +406,42 @@ impl Client {
     /// # Examples
     ///
     /// ```no_run
+    /// use alsoasked::{Client, ErrorKind};
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), alsoasked::Error> {
+    /// let client = Client::from_env()?;
+    /// match client.start_search(["When to plant out broad beans?"]).await {
+    ///     Ok(search) => println!("{}", search.id),
+    ///     Err(error) if error.kind() == ErrorKind::SearchOutcomeUnknown => {
+    ///         let inputs = error.search_inputs().expect("the error carries the inputs");
+    ///         let key = error
+    ///             .idempotency_key()
+    ///             .expect("the error carries the key")
+    ///             .clone();
+    ///         let search = client.resend_start(inputs, key).await?;
+    ///         println!("{}", search.id);
+    ///     }
+    ///     Err(error) => return Err(error),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    /// Builds a [`StartSearchRequest`] that resends the `start_search` the given inputs describe
+    /// with `idempotency_key`, copying every input so a safe resend can't drop one. Pass
+    /// [`Error::search_inputs`] and [`Error::idempotency_key`] from a
+    /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown) error before
+    /// [`Error::retry_before`].
+    pub fn resend_start(
+        &self,
+        inputs: &SearchInputs,
+        idempotency_key: IdempotencyKey,
+    ) -> StartSearchRequest {
+        StartSearchRequest::resend(self.clone(), inputs.clone(), idempotency_key)
+    }
+
+    /// # Examples
+    ///
+    /// ```no_run
     /// use alsoasked::Client;
     /// # #[tokio::main]
     /// # async fn main() -> Result<(), alsoasked::Error> {
@@ -407,9 +462,9 @@ impl Client {
     ///
     /// If the call fails with
     /// [`ErrorKind::SearchOutcomeUnknown`](crate::ErrorKind::SearchOutcomeUnknown), the search may
-    /// have been created and charged: to get it without paying twice, call `start_search` again
-    /// with the same terms in the same order, the same inputs and the error's idempotency key,
-    /// within 24 hours.
+    /// have been created and charged: to get it without paying twice, call
+    /// [`Client::resend_start`] with the error's [`search_inputs`](Error::search_inputs) and
+    /// [`idempotency_key`](Error::idempotency_key) within 24 hours.
     ///
     /// Nothing bounds the wait of this call but its own retries: a 429's `Retry-After` is slept up
     /// to `max_retry_wait` and a 409 within the idempotency conflict budget, never by
@@ -503,8 +558,8 @@ pub struct ClientBuilder {
     max_retries: Option<u32>,
     max_retry_wait: Option<Duration>,
     transport: Option<Arc<dyn Transport>>,
+    http_client: Option<reqwest::ClientBuilder>,
     user_agent_suffix: Option<String>,
-    logger: Option<Logger>,
     seams: Option<Seams>,
 }
 
@@ -530,15 +585,14 @@ impl ClientBuilder {
         self
     }
 
-    /// Sets the time limit of each attempt. Defaults to 130 seconds for a synchronous `POST /search`
-    /// and 30 seconds for everything else. Zero is a configuration error from
-    /// [`ClientBuilder::build`].
+    /// Sets the time limit of each attempt. Defaults to 130 seconds for every operation. Zero is a
+    /// configuration error from [`ClientBuilder::build`].
     ///
-    /// The built-in client maps this to reqwest's total request timeout, covering connect, response
-    /// headers and body. The 30-second body inactivity limit maps to reqwest's read timeout, which
-    /// bounds each read and the wait for response headers. An injected [`reqwest::Client`] receives
-    /// the same per-request timeout; its own client-level timeouts and redirect policy stay as
-    /// configured.
+    /// The limit covers the whole attempt: connect, response headers and body. The built-in
+    /// transport maps it to reqwest's per-request timeout. A separate 30-second body inactivity
+    /// limit applies only after the response headers arrive, to each gap between body bytes. An
+    /// injected [`reqwest::ClientBuilder`] receives the same per-request timeout and has redirects
+    /// disabled.
     pub fn request_timeout(mut self, request_timeout: Duration) -> Self {
         self.request_timeout = Some(request_timeout);
         self
@@ -560,26 +614,21 @@ impl ClientBuilder {
         self
     }
 
-    /// Sends requests through your own [`reqwest::Client`] instead of the built-in one.
+    /// Builds the HTTP client from your own [`reqwest::ClientBuilder`] instead of the built-in one.
     ///
-    /// The injected client supplies the transport (TLS, proxy and connection pooling); the SDK sets
-    /// the URL, headers and per-request timeout. The injected client keeps its own redirect policy,
-    /// so disable redirects in it, for example with
-    /// `reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())`; a redirect would
-    /// send the API key to the new host. The built-in client uses `Policy::none()` and the 30-second
-    /// body inactivity read timeout.
+    /// The builder supplies the transport (TLS, proxy, connection pooling and any default headers);
+    /// the SDK builds it with redirects disabled ([`reqwest::redirect::Policy::none`]), sets the
+    /// URL and headers on every request, and applies its per-request timeout. The 30-second body
+    /// inactivity limit still applies after the response headers arrive.
     ///
-    /// Available with the `rustls` feature, which is enabled by default.
-    #[cfg(feature = "rustls")]
-    pub fn http_client(mut self, client: reqwest::Client) -> Self {
-        self.transport = Some(Arc::new(crate::transport::ReqwestTransport::from_client(
-            client,
-        )));
+    /// Available in every build; `reqwest` is re-exported as [`crate::reqwest`].
+    pub fn http_client(mut self, builder: reqwest::ClientBuilder) -> Self {
+        self.http_client = Some(builder);
         self
     }
 
     /// Sets the internal transport seam for conformance and internal tests.
-    #[cfg(all(test, feature = "rustls"))]
+    #[cfg(all(test, feature = "client"))]
     pub(crate) fn with_transport(mut self, transport: Arc<dyn Transport>) -> Self {
         self.transport = Some(transport);
         self
@@ -593,17 +642,6 @@ impl ClientBuilder {
         self
     }
 
-    /// Sets a logging hook that receives human-readable diagnostics for request attempts, retries
-    /// and responses. The callback runs synchronously; messages never contain the API key or a
-    /// webhook signing key. The callback should not panic. Default: no logging.
-    pub fn logger<F>(mut self, logger: F) -> Self
-    where
-        F: Fn(&str) + Send + Sync + 'static,
-    {
-        self.logger = Some(Arc::new(logger));
-        self
-    }
-
     pub(crate) fn with_seams(mut self, seams: Seams) -> Self {
         self.seams = Some(seams);
         self
@@ -614,8 +652,8 @@ impl ClientBuilder {
     /// # Errors
     ///
     /// [`ErrorKind::Configuration`](crate::ErrorKind::Configuration) for an invalid key, base URL,
-    /// environment, zero `request_timeout` or `user_agent_suffix`, or when the `rustls` feature is
-    /// off.
+    /// environment, zero `request_timeout` or `user_agent_suffix`, or when the `client` feature is
+    /// off and no `http_client` was given.
     pub fn build(self) -> Result<Client, Error> {
         let config = make_config(ConfigOptions {
             api_key: &self.api_key,
@@ -625,23 +663,29 @@ impl ClientBuilder {
             max_retries: self.max_retries,
             max_retry_wait: self.max_retry_wait,
             user_agent_suffix: self.user_agent_suffix.as_deref(),
-            logger: self.logger,
         })?;
         let seams = self.seams.unwrap_or_else(Seams::production);
         let transport: Arc<dyn Transport> = match self.transport {
             Some(transport) => transport,
             None => {
-                #[cfg(feature = "rustls")]
-                {
-                    Arc::new(crate::transport::ReqwestTransport::new(
+                if let Some(builder) = self.http_client {
+                    Arc::new(crate::transport::ReqwestTransport::from_builder(
+                        builder,
                         seams.body_inactivity_limit,
                     )?)
-                }
-                #[cfg(not(feature = "rustls"))]
-                {
-                    return Err(Error::configuration(
-                        "The built-in client needs the `rustls` feature.",
-                    ));
+                } else {
+                    #[cfg(feature = "client")]
+                    {
+                        Arc::new(crate::transport::ReqwestTransport::new(
+                            seams.body_inactivity_limit,
+                        )?)
+                    }
+                    #[cfg(not(feature = "client"))]
+                    {
+                        return Err(Error::configuration(
+                            "The built-in client needs the `client` feature; inject one with http_client.",
+                        ));
+                    }
                 }
             }
         };
@@ -657,16 +701,16 @@ impl ClientBuilder {
 
 impl fmt::Debug for ClientBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The API key is left out (plan section 2.2).
+        // The API key is left out.
+        let has_http_client = self.transport.is_some() || self.http_client.is_some();
         f.debug_struct("ClientBuilder")
             .field("environment", &self.environment)
             .field("base_url", &self.base_url)
             .field("request_timeout", &self.request_timeout)
             .field("max_retries", &self.max_retries)
             .field("max_retry_wait", &self.max_retry_wait)
-            .field("http_client", &self.transport.is_some())
+            .field("http_client", &has_http_client)
             .field("user_agent_suffix", &self.user_agent_suffix)
-            .field("logger", &self.logger.is_some())
             .finish_non_exhaustive()
     }
 }
