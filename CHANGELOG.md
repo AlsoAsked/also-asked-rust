@@ -11,36 +11,21 @@ The first release of the AlsoAsked Rust client, version 1.0.0.
 ### Added
 
 - The AlsoAsked API client: perform, start and wait for searches, read the search history, delete searches, read the
-  account, verify webhook events and sign webhook test deliveries.
+  account and walk result trees with typed models.
+- Async-first searches with `wait_timeout` and `deadline` bounds, automatic retries for no response, 5xx and 429
+  responses, and idempotency keys for search creation.
+- A 130-second default `request_timeout` covering each whole attempt, including connect, response headers and the
+  body, plus a separate 30-second body inactivity limit after the response headers. The SDK sets reqwest's
+  per-request timeout and overrides reqwest's read timeout.
 - Per-call `with_request_timeout`, `with_max_retries` and `with_max_retry_wait` overrides on `Client`.
 - `Client::resend` and `Client::resend_start` rebuild a `perform_search` or `start_search` request from a
   `SearchOutcomeUnknown` error's inputs and key.
-- The `tracing` feature, emitting debug events for request attempts, retries and responses.
-- The `client`, `rustls` and `native-tls` features: choose the built-in reqwest transport and its TLS backend.
+- `http_client` accepts your own `reqwest::ClientBuilder`; the SDK disables redirects, overrides its read timeout and
+  applies its own request and body inactivity timeouts. `reqwest` is re-exported as `alsoasked::reqwest`.
+- The `client`, `rustls` and `webhooks` default features, plus `native-tls`: choose the built-in reqwest transport
+  and its TLS backend. The `client` feature requires `rustls` or `native-tls`; to inject a `reqwest` client that has
+  its own TLS feature, disable `client`. `webhooks` enables `verify_webhook` and `alsoasked::testing`.
 - The `futures-03` feature for the `SearchPager` `Stream` implementation.
-
-### Changed
-
-- **Breaking:** `http_client` takes a `reqwest::ClientBuilder`; the SDK disables redirects and applies its
-  per-request timeouts. `reqwest` is re-exported as `alsoasked::reqwest`.
-- **Breaking:** the `logger` client option is removed; enable the `tracing` feature instead.
-- **Breaking:** `request_timeout` defaults to 130 seconds for every operation and bounds the whole attempt,
-  including the body; the 30-second body inactivity limit applies only after the response headers.
-- **Breaking:** `hex` is enabled only by the `webhooks` feature.
-- Webhook verification checks the timestamp window before the signature.
-- JSON numbers and timestamps decode with the standard parsers, and the HTTP stack handles compression.
-- Base URLs are parsed with the standard URL parser.
-- `Retry-After` and `Date` accept every HTTP-date form; an overflowing or malformed `Retry-After` is unparsable.
-- A bound or deadline ends with `SearchWaitTimeout`, `SearchOutcomeUnknown` or `ApiTimeout` by state; a 429 sleep cut
-  by a deadline is `ApiTimeout`.
-- DELETE treats a typed `not_found` on a retry after a lost response or 5xx as success without a confirming GET.
-- **Breaking:** API v1 webhook bodies are rejected as malformed; the webhook format is always `v1.1`.
-- Server-supplied response text and headers return as received instead of being redacted.
-- Webhook out-of-window messages and enum documentation use neutral wording.
-- The default webhook body cap is 32 MiB.
-
-### Removed
-
-- **Breaking:** `Search::is_deleted()` and `SearchSummary::is_deleted()`; read the `deleted` field instead.
-- **Breaking:** the public `Transport` trait and `PartialFailure` type; inject a `reqwest::ClientBuilder` with
-  `http_client` instead.
+- The `tracing` feature, emitting debug events for request attempts, retries and responses.
+- Webhook verification with `verify_webhook` and `alsoasked::testing`, which checks the timestamp window before the
+  signature, rejects API v1 bodies without an `event_id` as malformed, and decodes the `v1.1` webhook format.

@@ -588,11 +588,12 @@ impl ClientBuilder {
     /// Sets the time limit of each attempt. Defaults to 130 seconds for every operation. Zero is a
     /// configuration error from [`ClientBuilder::build`].
     ///
-    /// The limit covers the whole attempt: connect, response headers and body. The built-in
-    /// transport maps it to reqwest's per-request timeout. A separate 30-second body inactivity
-    /// limit applies only after the response headers arrive, to each gap between body bytes. An
-    /// injected [`reqwest::ClientBuilder`] receives the same per-request timeout and has redirects
-    /// disabled.
+    /// The limit covers the whole attempt: connect, response headers and body. The SDK maps it to
+    /// reqwest's per-request timeout and overrides reqwest's read timeout, so the read timeout
+    /// can't cut off a header wait. A separate 30-second body inactivity limit applies only after
+    /// the response headers arrive, to each gap between body bytes. An injected
+    /// [`reqwest::ClientBuilder`] receives the same per-request timeout, has redirects disabled and
+    /// has its read timeout overridden.
     pub fn request_timeout(mut self, request_timeout: Duration) -> Self {
         self.request_timeout = Some(request_timeout);
         self
@@ -617,9 +618,11 @@ impl ClientBuilder {
     /// Builds the HTTP client from your own [`reqwest::ClientBuilder`] instead of the built-in one.
     ///
     /// The builder supplies the transport (TLS, proxy, connection pooling and any default headers);
-    /// the SDK builds it with redirects disabled ([`reqwest::redirect::Policy::none`]), sets the
-    /// URL and headers on every request, and applies its per-request timeout. The 30-second body
-    /// inactivity limit still applies after the response headers arrive.
+    /// the SDK builds it with redirects disabled ([`reqwest::redirect::Policy::none`]), overrides
+    /// reqwest's read timeout, sets the URL and headers on every request, and applies its own
+    /// per-request timeout. The 30-second body inactivity limit still applies after the response
+    /// headers arrive. A client you inject still needs a reqwest TLS feature to call the API:
+    /// enable `rustls` or `native-tls`, or depend on reqwest with one of its TLS features.
     ///
     /// Available in every build; `reqwest` is re-exported as [`crate::reqwest`].
     pub fn http_client(mut self, builder: reqwest::ClientBuilder) -> Self {

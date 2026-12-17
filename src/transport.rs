@@ -7,6 +7,10 @@ use std::sync::OnceLock;
 
 use bytes::Bytes;
 
+/// Overrides reqwest's read timeout: far past any practical request timeout, while staying below
+/// the duration where tokio's timer arithmetic overflows an `Instant` (as `Duration::MAX` does).
+const READ_TIMEOUT: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
 /// Sends one HTTP request for the client: the internal transport seam.
 ///
 /// The client sets the absolute URL and every header on each request, and handles retries, so an
@@ -15,7 +19,8 @@ use bytes::Bytes;
 /// `timeout` to the whole attempt (connect, response headers and body), and return a
 /// [`std::io::Error`] of kind [`TimedOut`](std::io::ErrorKind::TimedOut) when it runs out. The
 /// built-in transport maps `timeout` to reqwest's total request timeout and separately bounds each
-/// gap between body bytes after the headers with the body inactivity limit. A body read that
+/// gap between body bytes after the headers with the body inactivity limit; it also sets reqwest's
+/// read timeout so a wait for the response headers can't be cut off early. A body read that
 /// stalls should return [`PartialFailure`] with `timed_out` set (or a timeout error). Any other
 /// error means no response arrived. A Tokio runtime is still needed.
 pub(crate) trait Transport: Send + Sync + fmt::Debug + 'static {
@@ -91,15 +96,18 @@ pub(crate) struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
-    /// Builds the client from a builder, enforcing no redirects.
+    /// Builds the client from a builder, enforcing no redirects and overriding the read timeout.
     fn build(mut builder: reqwest::ClientBuilder) -> Result<reqwest::Client, crate::Error> {
-        builder = builder.redirect(reqwest::redirect::Policy::none());
+        builder = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .read_timeout(READ_TIMEOUT);
         builder.build().map_err(|error| {
             crate::Error::configuration(format!("Could not create the HTTP client: {error}"))
         })
     }
 
-    /// Wraps a client builder, enforcing no redirects and keeping the body inactivity limit.
+    /// Wraps a client builder, enforcing no redirects and overriding the read timeout, and keeping
+    /// the body inactivity limit.
     pub(crate) fn from_builder(
         builder: reqwest::ClientBuilder,
         body_inactivity_limit: Duration,

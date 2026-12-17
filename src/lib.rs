@@ -17,6 +17,14 @@
     clippy::panic_in_result_fn
 )]
 
+#[cfg(all(
+    feature = "client",
+    not(any(feature = "rustls", feature = "native-tls"))
+))]
+compile_error!(
+    "The `client` feature needs a TLS backend: enable `rustls` or `native-tls`, or disable `client` and depend on reqwest with a TLS feature for the client you inject with `http_client`."
+);
+
 mod client;
 mod config;
 #[cfg(all(test, feature = "webhooks", feature = "client"))]

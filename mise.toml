@@ -71,7 +71,11 @@ run = "cargo test --locked -- --skip conformance_scenarios_and_vectors"
 description = "Every feature combination of the library lints clean"
 depends = ["toolchain"]
 # Not --no-dev-deps: it edits Cargo.toml, which changes the lockfile and fails --locked. --lib builds no dev-dependency.
-run = "cargo hack clippy --locked --lib --feature-powerset -- -D warnings"
+# `client` needs `rustls` or `native-tls`, so skip that invalid combination explicitly.
+run = [
+  "cargo hack clippy --locked --lib --feature-powerset --exclude-features client,default -- -D warnings",
+  "cargo hack clippy --locked --lib --feature-powerset --group-features client,rustls --group-features client,native-tls --at-least-one-of client,rustls,native-tls --exclude-features default -- -D warnings",
+]
 
 [tasks.msrv]
 description = "The tests and every feature build on the MSRV"
