@@ -184,6 +184,8 @@ impl Checker {
                 .arg("--serve")
                 .arg("--language")
                 .arg("rust")
+                .env("PYTHONIOENCODING", "utf-8")
+                .env("PYTHONUTF8", "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()

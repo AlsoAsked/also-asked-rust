@@ -20,6 +20,21 @@ on:
       - mise.toml
       - mise.lock
       - .github/workflows/windows.yml
+  pull_request:
+    branches:
+      - main
+    paths:
+      - src/**
+      - tests/**
+      - examples/**
+      - tools/**
+      - conformance
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - mise.toml
+      - mise.lock
+      - .github/workflows/windows.yml
   workflow_dispatch:
   workflow_call:
 
@@ -29,6 +44,7 @@ permissions:
 jobs:
   windows:
     name: windows
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # The RunsOn Windows image with the larger label.
     runs-on: runs-on=${{ github.run_id }}/image=windows25-full-x64/cpu=4/ram=16/family=m7a+m7i+c7a+c7i/spot=false/retry=false
     timeout-minutes: 30
