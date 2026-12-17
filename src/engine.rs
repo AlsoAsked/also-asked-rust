@@ -417,7 +417,6 @@ impl crate::client::Inner {
         {
             return Ok(Some(Self::done(exchange, reply)));
         }
-        let builder = self.builder();
         let typed_status = if reply.status >= 300 {
             reply.typed().error_type.clone()
         } else {
@@ -442,7 +441,7 @@ impl crate::client::Inner {
         });
         match action {
             Action::Done => Ok(Some(Self::done(exchange, reply))),
-            Action::Raise => Err(builder.error_for(exchange, reply)),
+            Action::Raise => Err(FailureBuilder::error_for(exchange, reply)),
             Action::Retry {
                 delay,
                 ambiguous,
@@ -458,7 +457,7 @@ impl crate::client::Inner {
                 if conflict {
                     exchange.conflict_attempt = exchange.conflict_attempt.saturating_add(1);
                 } else if !((exchange.is_poll() && rate_limited) || exchange.use_retry()) {
-                    return Err(builder.error_for(exchange, reply));
+                    return Err(FailureBuilder::error_for(exchange, reply));
                 }
                 self.retry_sleep(exchange, reply, delay, conflict).await?;
                 Ok(None)
@@ -528,7 +527,7 @@ impl crate::client::Inner {
         self.raise_if_bounded(exchange, partial_reply)?;
         if !exchange.use_retry() {
             let failure = builder.connection_error(exchange, timed_out, cause);
-            return Err(self.connection_outcome(exchange, failure, partial_reply));
+            return Err(Self::connection_outcome(exchange, failure, partial_reply));
         }
         let delay = backoff(exchange.retry_number, (self.seams.random)());
         let bounds = [
@@ -557,13 +556,12 @@ impl crate::client::Inner {
     }
 
     fn connection_outcome(
-        &self,
         exchange: &Exchange,
         failure: Error,
         partial_reply: Option<&crate::reply::Reply>,
     ) -> Error {
         if let Some(pending) = exchange.ambiguous_post() {
-            return self.builder().outcome_unknown(
+            return FailureBuilder::outcome_unknown(
                 exchange,
                 &pending,
                 partial_reply,

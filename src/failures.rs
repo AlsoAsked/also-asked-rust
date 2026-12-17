@@ -17,7 +17,7 @@ use crate::messages::{
     outcome_unknown_message, redirect_message, request_suffix, search_known_suffix,
     wait_timeout_message,
 };
-use crate::models::{FieldError, ResponseMeta, Search};
+use crate::models::{ResponseMeta, Search};
 use crate::reply::Reply;
 
 /// A sanitized cause that never includes a secret.
@@ -47,32 +47,6 @@ fn sanitize_cause(
     })
 }
 
-fn redact_identity(mut identity: RequestIdentity, secret: &str) -> RequestIdentity {
-    if secret.is_empty() {
-        return identity;
-    }
-    identity.request_ids = identity
-        .request_ids
-        .iter()
-        .map(|value| redact(value, secret))
-        .collect();
-    identity.ray_ids = identity
-        .ray_ids
-        .iter()
-        .map(|value| redact(value, secret))
-        .collect();
-    identity
-}
-
-fn redact_meta(mut meta: ResponseMeta, secret: &str) -> ResponseMeta {
-    if secret.is_empty() {
-        return meta;
-    }
-    meta.request_id = meta.request_id.map(|value| redact(&value, secret));
-    meta.ray_id = meta.ray_id.map(|value| redact(&value, secret));
-    meta
-}
-
 fn meta_fields(meta: Option<&ResponseMeta>, fields: &mut ErrorFields) {
     if let Some(meta) = meta {
         fields.credits = meta.credits;
@@ -87,22 +61,17 @@ fn ceil_seconds(duration: Duration) -> u64 {
         .saturating_add(u64::from(duration.subsec_nanos() > 0))
 }
 
-/// The builder of every request error, with the client's API key for redaction.
+/// The builder of every request error, with the client's API key for scrubbing transport causes.
 pub(crate) struct FailureBuilder<'a> {
     pub secret: &'a str,
 }
 
 impl FailureBuilder<'_> {
-    fn meta_of(&self, reply: &Reply, key: Option<&IdempotencyKey>) -> ResponseMeta {
-        redact_meta(reply.meta(key, reply.replayed()), self.secret)
+    fn meta_of(reply: &Reply, key: Option<&IdempotencyKey>) -> ResponseMeta {
+        reply.meta(key, reply.replayed())
     }
 
-    fn untyped_message(
-        &self,
-        reply: &Reply,
-        body: Option<&Map>,
-        retry_after: Option<Duration>,
-    ) -> String {
+    fn untyped_message(reply: &Reply, body: Option<&Map>, retry_after: Option<Duration>) -> String {
         let status = reply.status;
         if let Some(body) = body {
             let status_value = body.get("status");
@@ -112,14 +81,14 @@ impl FailureBuilder<'_> {
                 let code = body.get("error_code").map_or_else(
                     || "unknown".to_owned(),
                     |value| match value {
-                        Value::String(text) => redact(text, self.secret),
+                        Value::String(text) => text.clone(),
                         Value::Number(number) => number.to_string(),
                         _ => "unknown".to_owned(),
                     },
                 );
                 let ray = reply
                     .observed_ray_id()
-                    .map_or_else(|| "unknown".to_owned(), |value| redact(&value, self.secret));
+                    .unwrap_or_else(|| "unknown".to_owned());
                 if status == 429
                     && let Some(delay) = retry_after
                 {
@@ -137,20 +106,19 @@ impl FailureBuilder<'_> {
             );
         }
         if status == 403 {
-            let content_type = reply.header("Content-Type").map_or_else(
-                || "no content type".to_owned(),
-                |value| redact(value, self.secret),
-            );
+            let content_type = reply
+                .header("Content-Type")
+                .unwrap_or("no content type")
+                .to_owned();
             return format!(
                 "The request was blocked before it reached the AlsoAsked API ({status}, {content_type})."
             );
         }
         match reply.header("Content-Type") {
             None => format!("The AlsoAsked API returned {status} with an empty body."),
-            Some(content_type) => format!(
-                "The AlsoAsked API returned {status} with a {} body.",
-                redact(content_type, self.secret)
-            ),
+            Some(content_type) => {
+                format!("The AlsoAsked API returned {status} with a {content_type} body.")
+            }
         }
     }
 
@@ -179,17 +147,13 @@ impl FailureBuilder<'_> {
     }
 
     /// The error of a non-2xx response, without the POST outcome rule.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the one place that classifies a non-2xx response and fills its error fields"
-    )]
-    pub(crate) fn response_error(&self, exchange: &Exchange, reply: &Reply) -> Error {
-        let identity = redact_identity(exchange.identity(), self.secret);
+    pub(crate) fn response_error(exchange: &Exchange, reply: &Reply) -> Error {
+        let identity = exchange.identity();
         let key = exchange.spec.idempotency_key.as_ref();
-        let meta = self.meta_of(reply, key);
+        let meta = Self::meta_of(reply, key);
         let retry_after = reply.retry_after(reply.arrived_at);
         if reply.is_redirect() {
-            return self.unexpected(exchange, reply, None, None, identity);
+            return Self::unexpected(exchange, reply, None, None, &identity);
         }
         let typed = reply.typed();
         let body_type = typed.error_type.as_deref();
@@ -197,7 +161,7 @@ impl FailureBuilder<'_> {
         let typed_message = body
             .and_then(|body| body.get("message"))
             .and_then(Value::as_str)
-            .map(|message| redact(message, self.secret));
+            .map(str::to_owned);
         let mut kind = match body_type {
             Some("missing_api_key" | "api_access_disabled" | "invalid_api_key") => {
                 ErrorKind::Authentication
@@ -227,9 +191,8 @@ impl FailureBuilder<'_> {
         }
         let body_message = typed_message
             .clone()
-            .unwrap_or_else(|| self.untyped_message(reply, body, retry_after));
+            .unwrap_or_else(|| Self::untyped_message(reply, body, retry_after));
         let performed_id = exchange.performed_search_id();
-        let performed_id = performed_id.map(|id| redact(&id, self.secret));
         let known_suffix = if kind == ErrorKind::NotFound {
             String::new()
         } else {
@@ -245,17 +208,17 @@ impl FailureBuilder<'_> {
             lock_state(&state).remember_response(meta.clone(), identity.clone());
         }
         let content_type = if body_type.is_none() {
-            reply.content_type(self.secret)
+            reply.content_type()
         } else {
             None
         };
         let body_excerpt = if body_type.is_none() {
-            Some(reply.body_excerpt(self.secret))
+            Some(reply.body_excerpt())
         } else {
             None
         };
         let mut fields = ErrorFields {
-            error_type: body_type.map(|value| redact(value, self.secret)),
+            error_type: body_type.map(str::to_owned),
             status_code: http::StatusCode::from_u16(reply.status).ok(),
             request_ids: identity.request_ids.clone(),
             ray_ids: identity.ray_ids.clone(),
@@ -264,36 +227,26 @@ impl FailureBuilder<'_> {
             idempotency_key: exchange.spec.idempotency_key.clone(),
             content_type,
             body_excerpt,
-            search_id: exchange
-                .search_id()
-                .map(|value| redact(&value, self.secret)),
+            search_id: exchange.search_id(),
             retryable: Some(retryable && performed_id.is_none()),
             ..ErrorFields::default()
         };
         meta_fields(Some(&meta), &mut fields);
         if kind == ErrorKind::MethodNotAllowed {
-            fields.allow = reply
-                .header("Allow")
-                .map(|value| redact(value, self.secret));
+            fields.allow = reply.header("Allow").map(str::to_owned);
         } else if kind == ErrorKind::Validation {
             fields.field_errors = body
                 .and_then(|body| body.get("errors"))
                 .map(|errors| decode_field_errors(Some(errors)))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|field_error| FieldError {
-                    field: field_error.field.map(|value| redact(&value, self.secret)),
-                    message: redact(&field_error.message, self.secret),
-                })
-                .collect();
+                .unwrap_or_default();
         }
         Error::with_fields(kind, message, fields)
     }
 
     /// The error of a response that isn't a success, applying the POST outcome rule.
-    pub(crate) fn error_for(&self, exchange: &Exchange, reply: &Reply) -> Error {
+    pub(crate) fn error_for(exchange: &Exchange, reply: &Reply) -> Error {
         let pending = exchange.ambiguous_post();
-        let error = self.response_error(exchange, reply);
+        let error = Self::response_error(exchange, reply);
         if let Some(pending) = pending {
             let typed_type = reply.typed().error_type.clone();
             let proves_no_search = matches!(
@@ -303,7 +256,7 @@ impl FailureBuilder<'_> {
                     | (422, Some("validation" | "idempotency_key_mismatch"))
             );
             if reply.is_redirect() || !proves_no_search {
-                return self.outcome_unknown(
+                return Self::outcome_unknown(
                     exchange,
                     &pending,
                     Some(reply),
@@ -317,35 +270,27 @@ impl FailureBuilder<'_> {
 
     /// The error for a complete 2xx body that doesn't decode.
     pub(crate) fn unexpected(
-        &self,
         exchange: &Exchange,
         reply: &Reply,
         cause: Option<Box<dyn StdError + Send + Sync>>,
         resend_key: Option<&str>,
-        identity: RequestIdentity,
+        identity: &RequestIdentity,
     ) -> Error {
-        let identity = redact_identity(identity, self.secret);
         let key = exchange.spec.idempotency_key.as_ref();
-        let meta = self.meta_of(reply, key);
-        let performed_id = exchange
-            .performed_search_id()
-            .map(|id| redact(&id, self.secret));
+        let meta = Self::meta_of(reply, key);
+        let performed_id = exchange.performed_search_id();
         let location = if reply.is_redirect() {
-            reply
-                .header("Location")
-                .map(|value| redact(value, self.secret))
+            reply.header("Location").map(str::to_owned)
         } else {
             None
         };
-        let encoding = reply
-            .undecoded_encoding()
-            .map(|value| redact(&value, self.secret));
+        let encoding = reply.undecoded_encoding();
         let message = if reply.is_redirect() {
-            redirect_message(location.as_deref(), &identity, performed_id.as_deref())
+            redirect_message(location.as_deref(), identity, performed_id.as_deref())
         } else {
             decode_failure_message(
                 reply.status,
-                &identity,
+                identity,
                 resend_key,
                 encoding.as_deref(),
                 performed_id.as_deref(),
@@ -362,14 +307,12 @@ impl FailureBuilder<'_> {
             attempts: Some(exchange.attempt_number),
             retry_after,
             idempotency_key: exchange.spec.idempotency_key.clone(),
-            content_type: reply.content_type(self.secret),
-            body_excerpt: Some(reply.body_excerpt(self.secret)),
+            content_type: reply.content_type(),
+            body_excerpt: Some(reply.body_excerpt()),
             location,
-            search_id: exchange
-                .search_id()
-                .map(|value| redact(&value, self.secret)),
+            search_id: exchange.search_id(),
             retryable: Some(false),
-            cause: cause.map(|cause| sanitize_cause(cause, self.secret)),
+            cause,
             ..ErrorFields::default()
         };
         meta_fields(Some(&meta), &mut fields);
@@ -378,19 +321,15 @@ impl FailureBuilder<'_> {
 
     /// The outcome-unknown error for a POST whose outcome is unknown.
     pub(crate) fn outcome_unknown(
-        &self,
         exchange: &Exchange,
         pending: &PendingPost,
         reply: Option<&Reply>,
         cause: Box<dyn StdError + Send + Sync>,
         identity_override: Option<RequestIdentity>,
     ) -> Error {
-        let identity = redact_identity(
-            identity_override.unwrap_or_else(|| exchange.identity()),
-            self.secret,
-        );
+        let identity = identity_override.unwrap_or_else(|| exchange.identity());
         let last = reply.or(exchange.last_reply.as_ref());
-        let meta = last.map(|reply| self.meta_of(reply, Some(&pending.key)));
+        let meta = last.map(|reply| Self::meta_of(reply, Some(&pending.key)));
         let retry_after = last.and_then(|reply| reply.retry_after(reply.arrived_at));
         let conflict = last.is_some_and(|reply| {
             reply.status == 409
@@ -399,7 +338,7 @@ impl FailureBuilder<'_> {
         let guard = lock_state(&pending.state);
         let first_sent_at = guard.first_sent_at;
         let inputs = guard.inputs.clone();
-        let search_id = guard.search_id.clone().map(|id| redact(&id, self.secret));
+        let search_id = guard.search_id.clone();
         drop(guard);
         let message = outcome_unknown_message(
             pending.key.as_str(),
@@ -420,7 +359,7 @@ impl FailureBuilder<'_> {
             retry_after,
             search_id,
             retryable: Some(false),
-            cause: Some(sanitize_cause(cause, self.secret)),
+            cause: Some(cause),
             ..ErrorFields::default()
         };
         meta_fields(meta.as_ref(), &mut fields);
@@ -434,19 +373,17 @@ impl FailureBuilder<'_> {
         timed_out: bool,
         cause: Box<dyn StdError + Send + Sync>,
     ) -> Error {
-        let identity = redact_identity(exchange.identity(), self.secret);
+        let identity = exchange.identity();
         let key = exchange.spec.idempotency_key.as_ref();
         let meta = exchange
             .last_reply
             .as_ref()
-            .map(|reply| self.meta_of(reply, key));
+            .map(|reply| Self::meta_of(reply, key));
         let retry_after = exchange
             .last_reply
             .as_ref()
             .and_then(|reply| reply.retry_after(reply.arrived_at));
-        let performed_id = exchange
-            .performed_search_id()
-            .map(|id| redact(&id, self.secret));
+        let performed_id = exchange.performed_search_id();
         let message = connection_message(timed_out, &identity, performed_id.as_deref());
         let mut fields = ErrorFields {
             request_ids: identity.request_ids.clone(),
@@ -454,9 +391,7 @@ impl FailureBuilder<'_> {
             attempts: Some(exchange.attempt_number),
             retry_after,
             idempotency_key: exchange.spec.idempotency_key.clone(),
-            search_id: exchange
-                .search_id()
-                .map(|value| redact(&value, self.secret)),
+            search_id: exchange.search_id(),
             retryable: Some(performed_id.is_none()),
             cause: Some(sanitize_cause(cause, self.secret)),
             ..ErrorFields::default()
@@ -493,7 +428,7 @@ impl FailureBuilder<'_> {
                 let meta = if before_any_attempt {
                     guard.last_meta.clone()
                 } else {
-                    effective_reply.map(|reply| self.meta_of(reply, key))
+                    effective_reply.map(|reply| Self::meta_of(reply, key))
                 };
                 let retry_after = if before_any_attempt {
                     guard.last_retry_after
@@ -508,22 +443,17 @@ impl FailureBuilder<'_> {
                     guard.key.clone(),
                 )
             };
-            let shown_id = redact(&search_id, self.secret);
-            let identity = redact_identity(
-                identity.unwrap_or_else(|| RequestIdentity {
-                    request_ids: Vec::new(),
-                    ray_ids: Vec::new(),
-                    method: exchange.spec.method.as_str().to_owned(),
-                    path: exchange.spec.path.clone(),
-                    last_response_at: None,
-                    last_attempt_at: None,
-                }),
-                self.secret,
-            );
-            let message = wait_timeout_message(&shown_id, Some(&identity));
-            let meta = meta.map(|value| redact_meta(value, self.secret));
+            let identity = identity.unwrap_or_else(|| RequestIdentity {
+                request_ids: Vec::new(),
+                ray_ids: Vec::new(),
+                method: exchange.spec.method.as_str().to_owned(),
+                path: exchange.spec.path.clone(),
+                last_response_at: None,
+                last_attempt_at: None,
+            });
+            let message = wait_timeout_message(&search_id, Some(&identity));
             let mut fields = ErrorFields {
-                search_id: Some(shown_id),
+                search_id: Some(search_id),
                 last_search,
                 idempotency_key: id_key,
                 retry_after,
@@ -539,7 +469,7 @@ impl FailureBuilder<'_> {
         if let Some(pending) = exchange.ambiguous_post() {
             let cause: Box<dyn StdError + Send + Sync> = match &exchange.last_sent {
                 Some(crate::exchange::LastSent::Whole(last_reply)) => {
-                    Box::new(self.response_error(exchange, last_reply))
+                    Box::new(Self::response_error(exchange, last_reply))
                 }
                 Some(
                     crate::exchange::LastSent::Partial { timed_out }
@@ -547,10 +477,10 @@ impl FailureBuilder<'_> {
                 ) => Box::new(self.connection_error(exchange, *timed_out, Box::new(DeadlineCause))),
                 None => Box::new(DeadlineCause),
             };
-            return self.outcome_unknown(exchange, &pending, reply, cause, None);
+            return Self::outcome_unknown(exchange, &pending, reply, cause, None);
         }
-        let identity = redact_identity(exchange.identity(), self.secret);
-        let meta = effective_reply.map(|reply| self.meta_of(reply, key));
+        let identity = exchange.identity();
+        let meta = effective_reply.map(|reply| Self::meta_of(reply, key));
         let retry_after = effective_reply.and_then(|reply| reply.retry_after(reply.arrived_at));
         let message = deadline_message(&identity);
         let mut fields = ErrorFields {
@@ -567,7 +497,6 @@ impl FailureBuilder<'_> {
 
     /// The error of a search that was deleted while waiting.
     pub(crate) fn deleted_error(
-        &self,
         exchange: &Exchange,
         state: &SharedSearch,
         search_id: &str,
@@ -577,15 +506,10 @@ impl FailureBuilder<'_> {
     ) -> Error {
         let guard = lock_state(state);
         let key = guard.key.clone();
-        let identity = guard
-            .last_identity
-            .clone()
-            .map(|value| redact_identity(value, self.secret));
-        let meta = redact_meta(meta.clone(), self.secret);
+        let identity = guard.last_identity.clone();
         drop(guard);
-        let shown_id = redact(search_id, self.secret);
-        let identity =
-            identity.unwrap_or_else(|| redact_identity(exchange.identity(), self.secret));
+        let shown_id = search_id.to_owned();
+        let identity = identity.unwrap_or_else(|| exchange.identity());
         let message = deleted_message(&shown_id, Some(&identity), while_waiting);
         let mut fields = ErrorFields {
             search_id: Some(shown_id),
@@ -597,26 +521,20 @@ impl FailureBuilder<'_> {
             attempts: Some(exchange.attempt_number),
             ..ErrorFields::default()
         };
-        meta_fields(Some(&meta), &mut fields);
+        meta_fields(Some(meta), &mut fields);
         Error::with_fields(ErrorKind::SearchDeleted, message, fields)
     }
 
     /// The error of a wait timeout raised between requests.
-    pub(crate) fn wait_timeout_state_error(&self, state: &SharedSearch, search_id: &str) -> Error {
+    pub(crate) fn wait_timeout_state_error(state: &SharedSearch, search_id: &str) -> Error {
         let guard = lock_state(state);
         let key = guard.key.clone();
         let last_search: Option<Search> = guard.last_search.clone();
-        let meta = guard
-            .last_meta
-            .clone()
-            .map(|value| redact_meta(value, self.secret));
+        let meta = guard.last_meta.clone();
         let retry_after = guard.last_retry_after;
-        let identity = guard
-            .last_identity
-            .clone()
-            .map(|value| redact_identity(value, self.secret));
+        let identity = guard.last_identity.clone();
         drop(guard);
-        let shown_id = redact(search_id, self.secret);
+        let shown_id = search_id.to_owned();
         let message = wait_timeout_message(&shown_id, identity.as_ref());
         let mut fields = ErrorFields {
             search_id: Some(shown_id),

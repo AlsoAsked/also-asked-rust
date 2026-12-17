@@ -2,7 +2,7 @@
 //!
 //! Run it with `ALSOASKED_API_KEY` set to a sandbox key: `cargo run --example get_search`.
 
-// snippet:start get_search op.getSearch helper.Search.isComplete helper.Search.isDeleted helper.Search.resultsDepthFirst helper.Result.resultsDepthFirst
+// snippet:start get_search op.getSearch helper.Search.isComplete helper.Search.resultsDepthFirst helper.Result.resultsDepthFirst
 use alsoasked::Client;
 
 #[tokio::main]
@@ -12,7 +12,7 @@ async fn main() -> Result<(), alsoasked::Error> {
         .get_search("9J1VrsN0ku2E6xW8M5Xh3zylpfZgIcba")
         .await?;
 
-    if search.is_deleted() {
+    if search.deleted {
         println!("Search {} was deleted", search.id);
         return Ok(());
     }

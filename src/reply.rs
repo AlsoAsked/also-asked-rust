@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::IdempotencyKey;
 use crate::decode::{TypedBody, typed_body};
 use crate::defaults::MAX_RETRY_AFTER_SECONDS;
-use crate::json::{parse_digit_i64, redact};
+use crate::json::parse_digit_i64;
 use crate::models::{RateLimit, ResponseMeta};
 use crate::time::{format_timestamp_seconds, parse_http_date};
 
@@ -121,15 +121,14 @@ impl Reply {
         trimmed.eq_ignore_ascii_case("true")
     }
 
-    /// A body excerpt with the API key redacted.
-    pub(crate) fn body_excerpt(&self, secret: &str) -> String {
-        crate::json::body_excerpt(&self.body, secret)
+    /// An excerpt of the response body as received, truncated to the first code points.
+    pub(crate) fn body_excerpt(&self) -> String {
+        crate::json::body_excerpt(&self.body)
     }
 
-    /// The response's `Content-Type`, redacted.
-    pub(crate) fn content_type(&self, secret: &str) -> Option<String> {
-        self.header("Content-Type")
-            .map(|value| redact(value, secret))
+    /// The response's `Content-Type` as received.
+    pub(crate) fn content_type(&self) -> Option<String> {
+        self.header("Content-Type").map(str::to_owned)
     }
 }
 

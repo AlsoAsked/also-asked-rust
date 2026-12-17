@@ -24,7 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     loop {
         match pager.try_next().await {
             Ok(Some(summary)) => {
-                if summary.is_deleted() {
+                if summary.deleted {
                     println!("{}: deleted", summary.id);
                 } else {
                     let status = summary.status.as_ref().map_or("unknown", |s| s.as_str());

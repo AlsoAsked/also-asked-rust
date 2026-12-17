@@ -90,13 +90,12 @@ pub(crate) fn list_int32(value: &Value) -> i32 {
 
 /// Decodes a body as UTF-8 with replacement, keeping a leading byte order mark, and takes the
 /// first `BODY_EXCERPT_LENGTH` code points.
-pub(crate) fn body_excerpt(body: &[u8], secret: &str) -> String {
+pub(crate) fn body_excerpt(body: &[u8]) -> String {
     let decoded = String::from_utf8_lossy(body);
-    let redacted = redact(&decoded, secret);
-    redacted.chars().take(BODY_EXCERPT_LENGTH).collect()
+    decoded.chars().take(BODY_EXCERPT_LENGTH).collect()
 }
 
-/// Replaces a secret in server text with `[redacted]`.
+/// Replaces a secret in SDK-generated text with `[redacted]`.
 pub(crate) fn redact(text: &str, secret: &str) -> String {
     if secret.is_empty() || !text.contains(secret) {
         return text.to_owned();

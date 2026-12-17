@@ -82,12 +82,6 @@ impl Search {
         }
     }
 
-    /// Returns whether the search was deleted from the search history.
-    #[must_use]
-    pub fn is_deleted(&self) -> bool {
-        self.deleted
-    }
-
     /// # Examples
     ///
     /// ```no_run
@@ -218,14 +212,6 @@ pub struct SearchSummary {
     pub cached_at: Option<Timestamp>,
     /// The terms, as the server stored them after trimming.
     pub terms: Vec<String>,
-}
-
-impl SearchSummary {
-    /// Returns whether the search was deleted from the search history.
-    #[must_use]
-    pub fn is_deleted(&self) -> bool {
-        self.deleted
-    }
 }
 
 /// One page of the search history, newest first.

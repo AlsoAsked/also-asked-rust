@@ -221,7 +221,6 @@ pub(crate) fn search(value: &Search) -> Value {
         Value::Array(value.queries.iter().map(query).collect()),
     );
     object.insert("isComplete".to_owned(), Value::Bool(value.is_complete()));
-    object.insert("isDeleted".to_owned(), Value::Bool(value.is_deleted()));
     object.insert(
         "resultsDepthFirst".to_owned(),
         positions(&value.results_depth_first()),
@@ -264,7 +263,6 @@ fn summary(value: &SearchSummary) -> Value {
         "terms".to_owned(),
         Value::Array(value.terms.iter().cloned().map(Value::String).collect()),
     );
-    object.insert("isDeleted".to_owned(), Value::Bool(value.is_deleted()));
     Value::Object(object)
 }
 

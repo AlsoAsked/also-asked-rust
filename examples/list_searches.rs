@@ -2,7 +2,7 @@
 //!
 //! Run it with `ALSOASKED_API_KEY` set to a sandbox key: `cargo run --example list_searches`.
 
-// snippet:start list_searches op.listSearches helper.SearchSummary.isDeleted
+// snippet:start list_searches op.listSearches
 use alsoasked::Client;
 
 #[tokio::main]
@@ -11,7 +11,7 @@ async fn main() -> Result<(), alsoasked::Error> {
     let page = client.list_searches(Some(1), Some(4)).await?;
 
     for summary in &page.results {
-        if summary.is_deleted() {
+        if summary.deleted {
             println!("{}: deleted", summary.id);
         } else {
             let status = summary.status.as_ref().map_or("unknown", |s| s.as_str());

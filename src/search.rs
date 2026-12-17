@@ -14,12 +14,6 @@ use crate::request::SearchInputs;
 use crate::retry::{Bound, bounded_delay};
 use crate::{Error, IdempotencyKey};
 
-fn builder(inner: &Inner) -> FailureBuilder<'_> {
-    FailureBuilder {
-        secret: &inner.config.api_key,
-    }
-}
-
 fn deadline_bound(inner: &Inner, deadline: Option<Instant>) -> Option<Bound> {
     deadline.map(|instant| {
         let remaining = (inner.seams.deadline_remaining)(instant);
@@ -46,7 +40,6 @@ fn validate_search_inputs(inputs: &SearchInputs) -> Result<(), Error> {
 }
 
 fn decode_post_search(
-    inner: &Inner,
     outcome: &Outcome,
     state: &crate::exchange::SharedSearch,
     key: &IdempotencyKey,
@@ -56,7 +49,7 @@ fn decode_post_search(
         let guard = lock_state(state);
         guard.ambiguous.then(|| key.as_str().to_owned())
     };
-    crate::operations::decode_reply(inner, outcome, resend_key.as_deref(), |wire| {
+    crate::operations::decode_reply(outcome, resend_key.as_deref(), |wire| {
         decode_search_value(wire, Some(meta))
     })
 }
@@ -94,11 +87,11 @@ pub(crate) async fn perform_search(
         None,
     );
     let outcome = inner.request(spec).await?;
-    let search = decode_post_search(inner, &outcome, &state, &key)?;
+    let search = decode_post_search(&outcome, &state, &key)?;
     let retry_after = outcome.reply.retry_after(outcome.reply.arrived_at);
     let meta = outcome.meta.clone();
-    if search.is_deleted() {
-        return Err(builder(inner).deleted_error(
+    if search.deleted {
+        return Err(FailureBuilder::deleted_error(
             &outcome.exchange,
             &state,
             &search.id,
@@ -143,10 +136,10 @@ pub(crate) async fn start_search(
         Some(conflict_bound),
     );
     let outcome = inner.request(spec).await?;
-    let search = decode_post_search(inner, &outcome, &state, &key)?;
+    let search = decode_post_search(&outcome, &state, &key)?;
     let retry_after = outcome.reply.retry_after(outcome.reply.arrived_at);
     let meta = outcome.meta.clone();
-    if !search.is_deleted() {
+    if !search.deleted {
         lock_state(&state).started(search.clone(), meta, retry_after);
     }
     Ok(search)
@@ -201,14 +194,14 @@ async fn wait_loop(
         }
         if !first_get {
             if wait_bound.expired() || deadline.as_ref().is_some_and(Bound::expired) {
-                return Err(builder(inner).wait_timeout_state_error(&state, &search_id));
+                return Err(FailureBuilder::wait_timeout_state_error(&state, &search_id));
             }
             let bounds = [Some(&wait_bound), deadline.as_ref()];
             let (sleep, cut) = bounded_delay(gap, &bounds);
             let sleep_future = (inner.seams.sleep)(sleep);
             sleep_future.await;
             if cut {
-                return Err(builder(inner).wait_timeout_state_error(&state, &search_id));
+                return Err(FailureBuilder::wait_timeout_state_error(&state, &search_id));
             }
         }
         let key = lock_state(&state).key.clone();
@@ -233,11 +226,11 @@ async fn wait_loop(
                 completed_meta.idempotency_key.clone_from(&guard.key);
             }
         }
-        let search = decode_poll_search(inner, &outcome, completed_meta.clone())?;
+        let search = decode_poll_search(&outcome, completed_meta.clone())?;
         let retry_after = outcome.reply.retry_after(outcome.reply.arrived_at);
         lock_state(&state).polled(search.clone(), completed_meta.clone(), retry_after);
-        if search.is_deleted() {
-            return Err(builder(inner).deleted_error(
+        if search.deleted {
+            return Err(FailureBuilder::deleted_error(
                 &outcome.exchange,
                 &state,
                 &search.id,
@@ -252,12 +245,6 @@ async fn wait_loop(
     }
 }
 
-fn decode_poll_search(
-    inner: &Inner,
-    outcome: &Outcome,
-    meta: ResponseMeta,
-) -> Result<Search, Error> {
-    crate::operations::decode_reply(inner, outcome, None, |wire| {
-        decode_search_value(wire, Some(meta))
-    })
+fn decode_poll_search(outcome: &Outcome, meta: ResponseMeta) -> Result<Search, Error> {
+    crate::operations::decode_reply(outcome, None, |wire| decode_search_value(wire, Some(meta)))
 }
