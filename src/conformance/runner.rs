@@ -3,6 +3,7 @@
 use core::time::Duration;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -240,6 +241,7 @@ struct Runtime {
     origin: tokio::time::Instant,
     seams: Seams,
     key_seam: Arc<KeySeam>,
+    logger_called: Arc<AtomicBool>,
     outcomes: Arc<Mutex<HashMap<String, StepOutcome>>>,
 }
 
@@ -290,6 +292,7 @@ impl Runtime {
             origin,
             seams,
             key_seam,
+            logger_called: Arc::new(AtomicBool::new(false)),
             outcomes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -562,7 +565,11 @@ fn build_client(
         seams.body_inactivity_limit = Duration::from_secs_f64(amount);
     }
     if logger_is_throwing(scenario) {
-        seams.log = Some(Arc::new(throwing_logger));
+        let called = Arc::clone(&runtime.logger_called);
+        seams.log = Some(Arc::new(move |message| {
+            called.store(true, Ordering::Relaxed);
+            throwing_logger(message);
+        }));
     }
     let resolved_base_option = options
         .get("baseUrl")
@@ -1300,6 +1307,12 @@ async fn play_scenario(
         normalise::number(real_time.as_secs_f64()),
     );
     observation.insert("keysAsked".to_owned(), json!(runtime.key_seam.asked()));
+    if expected.get("loggerCalled").is_some() {
+        observation.insert(
+            "loggerCalled".to_owned(),
+            json!(runtime.logger_called.load(Ordering::Relaxed)),
+        );
+    }
     if let Some(script) = &script_state {
         let requests = lock(script).requests.clone();
         observation.insert("requests".to_owned(), Value::Array(requests));

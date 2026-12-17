@@ -307,10 +307,7 @@ pub(crate) fn account(value: &Account) -> Value {
 /// The normalised form of a verified webhook event.
 pub(crate) fn event(value: &WebhookEvent) -> Value {
     let mut object = Map::new();
-    object.insert(
-        "eventId".to_owned(),
-        optional_text(value.event_id.as_deref()),
-    );
+    object.insert("eventId".to_owned(), Value::String(value.event_id.clone()));
     object.insert(
         "format".to_owned(),
         Value::String(value.format.as_str().to_owned()),
