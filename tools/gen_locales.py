@@ -5,7 +5,7 @@ Usage:
     python3 tools/gen_locales.py --check  # fail when src/locales.rs differs (CI)
 
 Each constant is the wire code in upper snake case (`zh-CN` -> `ZH_CN`), with the reviewed English name in its doc
-comment (plan section 2.4). Standard library only.
+comment. Standard library only.
 """
 
 from __future__ import annotations

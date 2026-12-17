@@ -1,4 +1,4 @@
-"""Check the .crate's contents against the package allow-list (plan section 4.3)."""
+"""Check the .crate's contents against the package allow-list."""
 
 from __future__ import annotations
 

@@ -1,12 +1,12 @@
-"""Check cargo-llvm-cov's text report against the coverage floors (plan section 4.1).
+"""Check cargo-llvm-cov's text report against the coverage floors.
 
 Usage:
     cargo llvm-cov report --show-missing-lines > .cache/coverage.txt
     python3 tools/check-coverage.py .cache/coverage.txt
 
 The overall floor is COVERAGE_FLOOR (90) percent of lines of the shipped library, excluding the
-generated locale constants and the in-crate conformance runner (which is test-only). The critical
-floor is COVERAGE_CRITICAL_FLOOR (100) percent of lines of the webhook, retry and error files.
+generated locale constants and the in-crate conformance runner (which is test-only). The webhook,
+retry and error files need 100 percent of their lines covered.
 """
 
 from __future__ import annotations
@@ -79,7 +79,7 @@ def main(argv: list[str]) -> int:
     problems: list[str] = []
     overall = 100.0 * covered / total if total else 0.0
     overall_floor = floor("COVERAGE_FLOOR", 90.0)
-    critical_floor = floor("COVERAGE_CRITICAL_FLOOR", 100.0)
+    critical_floor = 100.0
     if overall < overall_floor:
         problems.append(
             f"overall line coverage {overall:.2f}% is below {overall_floor:.0f}%"

@@ -1,6 +1,6 @@
 name: Windows
 
-# The Windows Rust job (plan section 3): the default-feature tests and the wire cases against the mock server on
+# The Windows Rust job: the default-feature tests and the wire cases against the mock server on
 # the RunsOn Windows image, because aws-lc-rs needs a C build there. It runs on a push to main that touches code,
 # tests, tools, build files or the conformance pin (a docs-only push skips it), in every release's verify stage, and
 # by hand. Python comes from actions/setup-python, as for .NET's net481 job.
@@ -29,7 +29,7 @@ permissions:
 jobs:
   windows:
     name: windows
-    # The RunsOn Windows image with the larger label (plan sections 3 and 4.1).
+    # The RunsOn Windows image with the larger label.
     runs-on: runs-on=${{ github.run_id }}/image=windows25-full-x64/cpu=4/ram=16/family=m7a+m7i+c7a+c7i/spot=false/retry=false
     timeout-minutes: 30
     defaults:

@@ -1,5 +1,5 @@
-# Lint the public API too until the 1.0.0 baseline; then set this to true (plan section 3).
-avoid-breaking-exported-api = false
+# Keep the 1.0.0 public API compatible.
+avoid-breaking-exported-api = true
 # Names doc-markdown would otherwise ask to put in backticks; ".." keeps clippy's defaults.
 doc-valid-idents = ["AlsoAsked", "McDonald", ".."]
 allow-dbg-in-tests = true

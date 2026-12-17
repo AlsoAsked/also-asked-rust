@@ -1,4 +1,4 @@
-# Dependency cooldown (plan section 4.7). Cargo 1.100 and later honour it; the MSRV job's older Cargo ignores it,
+# Dependency cooldown. Cargo 1.100 and later honour it; the MSRV job's older Cargo ignores it,
 # which is harmless because the lockfile is resolved on the pinned stable. For a security fix, run
 # `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update <crate> --precise <version>`.
 [registry]

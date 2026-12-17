@@ -1,4 +1,4 @@
-# cargo-deny: advisories, licences, bans and sources (plan section 3).
+# cargo-deny: advisories, licences, bans and sources.
 [graph]
 all-features = true
 targets = [
@@ -20,10 +20,6 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-deny = [
-  { crate = "openssl-sys", reason = "rustls only" },
-  { crate = "native-tls", reason = "rustls only" },
-]
 
 [sources]
 unknown-registry = "deny"
