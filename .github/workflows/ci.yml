@@ -315,10 +315,17 @@ jobs:
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
         run: |
           echo "Job results: $RESULTS"
           for result in $RESULTS; do
-            [ "$result" = success ] || exit 1
+            if [ "$result" = success ]; then
+              continue
+            fi
+            if [ "$result" = skipped ] && [ "$EVENT" = pull_request ]; then
+              continue
+            fi
+            exit 1
           done
   # END template: ci-passed
     needs:
