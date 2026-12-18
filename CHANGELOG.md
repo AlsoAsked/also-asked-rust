@@ -6,6 +6,8 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-18
+
 ### Fixed
 
 - The custom transport and testing examples build in a project that depends only on `alsoasked` and `tokio`.
