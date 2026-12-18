@@ -6,6 +6,13 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-18
+
+### Changed
+
+- Built against contract-v7.0.7, whose only change is to the options tables of the developer docs. The SDK's
+  behaviour is the same as in 1.0.1.
+
 ## [1.0.1] - 2026-12-18
 
 ### Fixed
