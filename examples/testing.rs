@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 
 use alsoasked::testing::{SAMPLE_WEBHOOK_BODY, sign_webhook_for_testing};
-use alsoasked::{Client, ErrorKind, verify_webhook};
+use alsoasked::{Client, ErrorKind, reqwest, verify_webhook};
 use jiff::Timestamp;
 
 const ACCOUNT_BODY: &str = r#"{"id":"6G8QgoK9ar0E1pB7Rl0LN5mxljdAvBWb","name":"Example","email":"example@example.com","plan_type":"pro","credits":110,"web_credits":100,"api_credits":10,"credits_reset_at":"2023-02-01T00:00:00+00:00","registered_at":"2023-01-01T00:00:00+00:00"}"#;

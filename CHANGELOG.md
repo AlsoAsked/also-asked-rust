@@ -6,6 +6,12 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project fo
 
 ## [Unreleased]
 
+### Fixed
+
+- The custom transport and testing examples build in a project that depends only on `alsoasked` and `tokio`.
+- The search history example waits for the rate limit to reset before it resumes.
+- The webhook verification example says to set `ALSOASKED_WEBHOOK_SIGNING_KEY` when it's missing.
+
 ## [1.0.0] - 2026-12-17
 
 ### Added

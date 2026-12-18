@@ -5,7 +5,7 @@
 //! Run it with `ALSOASKED_API_KEY` set to a sandbox key: `cargo run --example custom_transport`.
 
 // snippet:start custom_http_client option.httpClient
-use alsoasked::Client;
+use alsoasked::{Client, reqwest};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -33,10 +33,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(None) => break,
             Err(error) if error.kind() == ErrorKind::RateLimit => {
-                println!(
-                    "Rate limited; retry after {} seconds",
-                    error.retry_after().unwrap_or_default().as_secs()
-                );
+                // Wait out the limit before resuming, or the next page is rate limited too.
+                let wait = error.retry_after().unwrap_or(Duration::from_secs(60));
+                println!("Rate limited; retry after {} seconds", wait.as_secs());
+                tokio::time::sleep(wait).await;
                 let page = error.page().unwrap_or(1);
                 pager = client.iterate_searches(Some(page), Some(2));
             }

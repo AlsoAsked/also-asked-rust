@@ -8,7 +8,8 @@ use alsoasked::{Environment, ErrorKind, verify_webhook};
 use jiff::Timestamp;
 
 fn main() -> Result<(), alsoasked::Error> {
-    let signing_key = std::env::var("ALSOASKED_WEBHOOK_SIGNING_KEY").unwrap_or_default();
+    let signing_key = std::env::var("ALSOASKED_WEBHOOK_SIGNING_KEY")
+        .expect("set ALSOASKED_WEBHOOK_SIGNING_KEY to your webhook signing key");
     let body = SAMPLE_WEBHOOK_BODY.as_bytes();
 
     let missing = http::HeaderMap::new();
