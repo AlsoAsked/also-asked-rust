@@ -1,6 +1,6 @@
 [package]
 name = "alsoasked"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Client for the AlsoAsked API: perform searches of Google's People Also Ask questions and verify webhook events"
