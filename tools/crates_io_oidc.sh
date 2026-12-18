@@ -10,10 +10,17 @@ jwt="$(curl -sSf -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
   "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=crates.io" | jq -r .value)"
 [ -n "$jwt" ] && [ "$jwt" != null ] || { echo "no OIDC JWT" >&2; exit 1; }
 echo "::add-mask::$jwt"
-token="$(jq -n --arg jwt "$jwt" '{jwt: $jwt}' | curl -sSf -X POST \
+response="$(jq -n --arg jwt "$jwt" '{jwt: $jwt}' | curl -sS -w '\n%{http_code}' -X POST \
   -H 'Content-Type: application/json' -H "User-Agent: ${ua}" --data-binary @- \
-  https://crates.io/api/v1/trusted_publishing/tokens | jq -r .token)"
-[ -n "$token" ] && [ "$token" != null ] || { echo "crates.io returned no token" >&2; exit 1; }
+  https://crates.io/api/v1/trusted_publishing/tokens)"
+http_code="${response##*$'\n'}"
+body="${response%$'\n'*}"
+if [ "$http_code" != "200" ]; then
+  echo "crates.io trusted-publishing token exchange failed (HTTP $http_code): $body" >&2
+  exit 1
+fi
+token="$(printf '%s' "$body" | jq -r .token)"
+[ -n "$token" ] && [ "$token" != null ] || { echo "crates.io returned no token: $body" >&2; exit 1; }
 echo "::add-mask::$token"
 revoke() { curl -sSf -X DELETE -H "Authorization: Bearer ${token}" -H "User-Agent: ${ua}" \
   https://crates.io/api/v1/trusted_publishing/tokens || echo "::warning::revoke failed; token expires in 30 min"; }
